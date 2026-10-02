@@ -12,6 +12,11 @@ button { font:inherit; color:inherit; cursor:pointer; }
 .app-shell { min-height:100vh; display:flex; background:radial-gradient(circle at 78% 0%, rgba(31,82,162,.28), transparent 34rem), var(--blue); }
 .sidebar { width:248px; flex:none; min-height:100vh; padding:26px 16px 18px; display:flex; flex-direction:column; border-right:1px solid var(--line); background:rgba(4,20,52,.82); position:relative; z-index:10; }
 .brand-row,.topbar,.brand-row,.panel-top,.section-heading,.welcome-row,.section-title-row,.topbar-right,.profile-row { display:flex; align-items:center; }
+.pirate-logo { width:42px; height:42px; flex:0 0 42px; display:block; object-fit:cover; border-radius:50%; border:1px solid rgba(215,165,47,.7); box-shadow:0 4px 14px rgba(0,0,0,.24); }
+.pirate-logo.small { width:28px; height:28px; flex-basis:28px; }
+.brand-row .pirate-logo { width:36px; height:36px; flex-basis:36px; }
+.big-icon .pirate-logo { width:78px; height:78px; flex-basis:78px; }
+@media (max-width:700px) { .brand-row .pirate-logo { width:32px; height:32px; flex-basis:32px; } .big-icon .pirate-logo { width:68px; height:68px; flex-basis:68px; } }
 .brand-row { padding:0 10px 31px; gap:10px; }
 .brand-mark { width:31px; height:31px; display:grid; place-items:center; color:var(--gold); background:var(--gold); color:var(--blue); transform:skew(-9deg); border-radius:7px; }
 .brand-name { font-size:18px; font-weight:900; letter-spacing:.13em; }.brand-name span,.mobile-brand span span { color:var(--gold); }
