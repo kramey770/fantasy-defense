@@ -3,8 +3,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'TackleBox — Defensive Fantasy Football',
-  description: 'A weekly fantasy football platform built for individual defensive players.',
+  title: 'Famous — IDP Fantasy Football',
+  description: 'Famous is weekly fantasy football built entirely around individual defensive players.',
   generator: 'v0.app',
   icons: {
     icon: [
@@ -30,7 +30,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   colorScheme: 'dark',
-  themeColor: '#071d49',
+  themeColor: '#041738',
 }
 
 export default function RootLayout({

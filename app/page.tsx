@@ -2,122 +2,48 @@
 
 import { useState } from 'react'
 import {
-  ArrowRight,
-  CalendarDays,
-  ChevronDown,
-  ClipboardList,
-  Copy,
-  Crown,
-  Inbox,
-  Menu,
-  Plus,
-  Shield,
-  Sparkles,
-  Trophy,
-  Users,
-  X,
+  ArrowRight, ChevronDown, ClipboardList, Crown, Gauge, Menu, Plus, Search, Settings2, Shield,
+  Swords, Trophy, Users, X, Zap,
 } from 'lucide-react'
 
 const navItems = [
-  { label: 'Dashboard', icon: Trophy },
+  { label: 'Overview', icon: Trophy },
   { label: 'My Roster', icon: Shield },
+  { label: 'Draft Room', icon: ClipboardList },
+  { label: 'Free Agency', icon: Search },
   { label: 'League', icon: Users },
-  { label: 'Weekly Draft', icon: ClipboardList },
+  { label: 'Point Settings', icon: Gauge },
 ]
 
-function EmptyRoster({ onDraft }: { onDraft: () => void }) {
-  return (
-    <section className="panel roster-panel">
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">Your lineup</p>
-          <h2>My defensive roster</h2>
-        </div>
-        <span className="locked-pill">Locked until draft</span>
-      </div>
-      <div className="empty-state">
-        <div className="empty-icon"><Shield size={25} strokeWidth={1.5} /></div>
-        <h3>No defenders drafted yet</h3>
-        <p>Your roster will appear here after this week&apos;s draft.</p>
-        <button className="text-button" type="button" onClick={onDraft}>View draft room <ArrowRight size={15} /></button>
-      </div>
-    </section>
-  )
+const slots = [
+  ['DL', 'Defensive Line', '2 slots'], ['LB', 'Linebacker', '3 slots'], ['DB', 'Defensive Back', '3 slots'],
+  ['FLEX', 'IDP Flex', '1 slot'], ['DST', 'Team Defense', '1 slot'],
+]
+
+function Logo({ small = false }: { small?: boolean }) {
+  return <div className={`f-logo ${small ? 'small' : ''}`} aria-label="Famous logo"><span>F</span><i /></div>
 }
 
-function EmptyView({ view, onDraft }: { view: string; onDraft: () => void }) {
-  const content = {
-    'My Roster': ['My defensive roster', 'Your lineup will appear here after the weekly draft.'],
-    League: ['League dashboard', 'Create or join a league to see members, settings, and standings.'],
-    'Weekly Draft': ['Weekly draft room', 'Your draft room will unlock when you join a league.'],
-  }[view] ?? ['Dashboard', 'Choose a section from the navigation.']
-
-  return (
-    <section className="view-placeholder panel">
-      <p className="eyebrow">{view}</p>
-      <h1>{content[0]}</h1>
-      <div className="empty-state">
-        <div className="empty-icon"><Shield size={25} strokeWidth={1.5} /></div>
-        <h3>{content[0] === 'Weekly draft room' ? 'No draft room open' : 'Nothing here yet'}</h3>
-        <p>{content[1]}</p>
-        {view === 'Weekly Draft' ? <button className="text-button" type="button" onClick={onDraft}>Return to dashboard <ArrowRight size={15} /></button> : <button className="hero-button" type="button" onClick={onDraft}>View dashboard <ArrowRight size={15} /></button>}
-      </div>
-    </section>
-  )
+function RosterView({ setView }: { setView: (view: string) => void }) {
+  return <div className="view-page">
+    <div className="view-heading"><div><p className="eyebrow">Week 01 · Empty lineup</p><h1>My roster</h1><p className="subcopy">Your defensive lineup will populate after the weekly draft.</p></div><button className="gold-button" onClick={() => setView('Draft Room')}><ClipboardList size={16} /> Open draft room</button></div>
+    <div className="roster-layout">
+      <section className="panel roster-board"><div className="panel-heading"><div><span className="panel-kicker">STARTING LINEUP</span><h2>Defensive depth chart</h2></div><span className="status-pill">Not drafted</span></div><div className="slot-list">{slots.map(([code, name, count]) => <div className="roster-slot" key={code}><div className="slot-code">{code}</div><div className="slot-info"><strong>{name}</strong><span>{count}</span></div><span className="slot-empty">Empty</span><Plus size={16} /></div>)}</div><div className="bench-row"><div><span className="panel-kicker">BENCH</span><strong>0 / 4 players</strong></div><span>Reserve slots unlock after draft</span></div></section>
+      <aside className="panel matchup-card"><span className="panel-kicker">THIS WEEK</span><h3>Lineup lock</h3><div className="lock-time"><strong>—</strong><span>Awaiting league setup</span></div><div className="mini-rule" /><p>Draft defenders, set your lineup, and score every tackle, sack, and takeaway.</p><button className="outline-button" onClick={() => setView('Point Settings')}>View scoring rules <ArrowRight size={15} /></button></aside>
+    </div>
+  </div>
 }
 
-export default function Page() {
-  const [activeNav, setActiveNav] = useState('Dashboard')
-  const [menuOpen, setMenuOpen] = useState(false)
-  const showDashboard = activeNav === 'Dashboard'
-
-  return (
-    <main className="app-shell">
-      <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
-        <div className="brand-row">
-          <div className="brand-mark"><Crown size={18} fill="currentColor" /></div>
-          <span className="brand-name">TACKLE<span>BOX</span></span>
-          <button className="close-menu" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={21} /></button>
-        </div>
-        <div className="league-switcher">
-          <div className="league-avatar">+</div>
-          <div><span>Current league</span><strong>Create a league</strong></div>
-          <ChevronDown size={15} />
-        </div>
-        <nav aria-label="Main navigation">
-          {navItems.map(({ label, icon: Icon }) => (
-            <button key={label} className={`nav-item ${activeNav === label ? 'active' : ''}`} onClick={() => { setActiveNav(label); setMenuOpen(false) }} type="button">
-              <Icon size={18} strokeWidth={activeNav === label ? 2.5 : 1.8} />{label}
-              {label === 'Weekly Draft' && <span className="nav-badge">Soon</span>}
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="season-card"><Sparkles size={16} /><div><strong>Built for the bold</strong><span>Defensive fantasy, reimagined.</span></div></div>
-          <button className="profile-row" type="button"><div className="profile-avatar">Y</div><span><strong>Your profile</strong><small>Set up your account</small></span><ChevronDown size={15} /></button>
-        </div>
-      </aside>
-
-      {menuOpen && <button className="scrim" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
-      <div className="content-wrap">
-        <header className="topbar">
-          <button className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={22} /></button>
-          <div className="mobile-brand"><div className="brand-mark"><Crown size={15} fill="currentColor" /></div><span>TACKLE<span>BOX</span></span></div>
-          <div className="topbar-right"><button className="help-button" type="button">How it works</button><div className="top-avatar">Y</div></div>
-        </header>
-        <div className="page-content">
-          {!showDashboard && <EmptyView view={activeNav} onDraft={() => setActiveNav('Dashboard')} />}
-          {showDashboard && <div className="dashboard-view">
-          <div className="welcome-row"><div><p className="eyebrow">Sunday, September 7</p><h1>Welcome to your<br /><em>defensive season.</em></h1></div><button className="create-button" type="button"><Plus size={18} /> Create league</button></div>
-          <section className="hero-card"><div className="hero-copy"><span className="live-tag"><span /> WEEK 01 IS OPEN</span><h2>Make every<br /><strong>tackle count.</strong></h2><p>Play fantasy football the hard way. Build your edge one defender at a time.</p><button className="hero-button" type="button">Create your first league <ArrowRight size={17} /></button></div><div className="hero-art" aria-hidden="true"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><div className="art-number">01</div><div className="art-label">DEFEND<br />YOUR<br />TURF</div></div></section>
-          <div className="section-title-row"><div><p className="eyebrow">Game center</p><h2>Your week at a glance</h2></div><button className="icon-button" type="button" aria-label="Calendar"><CalendarDays size={19} /></button></div>
-          <div className="dashboard-grid"><div className="panel week-panel"><div className="panel-top"><div><span className="panel-label">NEXT UP</span><h3>Weekly draft</h3></div><div className="date-block"><strong>SEP</strong><span>07</span></div></div><div className="empty-inline"><div className="inline-icon"><ClipboardList size={20} /></div><div><strong>Your draft room is waiting.</strong><p>Join or create a league to get started.</p></div></div><button className="outline-button" type="button">Find a league <ArrowRight size={15} /></button></div><div className="panel league-panel"><div className="panel-top"><div><span className="panel-label">YOUR LEAGUES</span><h3>League dashboard</h3></div><Users size={20} className="muted-icon" /></div><div className="league-empty"><div className="league-outline"><Users size={21} /></div><strong>No leagues yet</strong><p>Create one and invite your crew.</p><button className="gold-link" type="button"><Plus size={15} /> Create league</button></div></div></div>
-          <EmptyRoster onDraft={() => setActiveNav('Weekly Draft')} />
-          <section className="steps-section"><div><p className="eyebrow">The playbook</p><h2>How it works</h2></div><div className="steps"><div><span>01</span><strong>Create a league</strong><p>Set your rules, invite your people.</p></div><div><span>02</span><strong>Draft weekly</strong><p>Compete for the best defensive matchups.</p></div><div><span>03</span><strong>Own the week</strong><p>Score points. Climb the leaderboard.</p></div></div></section>
-          </div>}
-        </div>
-        <footer><span>TACKLEBOX © 2024</span><span>Defensive fantasy football, built different.</span><button type="button"><Copy size={13} /> Invite a friend</button></footer>
-      </div>
-    </main>
-  )
+function DraftView({ setView }: { setView: (view: string) => void }) {
+  return <div className="view-page"><div className="view-heading"><div><p className="eyebrow">Weekly player pool</p><h1>Draft room</h1><p className="subcopy">Your league draft board will appear here when a league is created.</p></div><span className="draft-status"><span /> Waiting for league</span></div><section className="panel draft-shell"><div className="draft-toolbar"><div><span className="panel-kicker">DRAFT BOARD</span><h2>Week 01 defensive draft</h2></div><div className="draft-meta"><span>Pick <b>—</b></span><span>Round <b>—</b></span><button className="icon-button"><Settings2 size={17} /></button></div></div><div className="draft-empty"><div className="draft-mark"><Swords size={26} /></div><h3>No draft has been scheduled</h3><p>Create a league to set draft order, invite managers, and open the weekly defender pool.</p><button className="gold-button" onClick={() => setView('League')}><Plus size={16} /> Create a league</button></div></section></div>
 }
+
+function FreeAgencyView() { return <div className="view-page"><div className="view-heading"><div><p className="eyebrow">Available defenders</p><h1>Free agency</h1><p className="subcopy">Add, drop, and scout individual defensive players between drafts.</p></div><button className="outline-button"><Search size={16} /> Search players</button></div><section className="panel free-agent-empty"><div className="empty-table-head"><span>PLAYER</span><span>POS</span><span>STATUS</span><span>ACTION</span></div><div className="draft-empty compact"><div className="draft-mark"><Search size={23} /></div><h3>Free agency is empty</h3><p>Available defenders will appear here after your league and weekly player pool are active.</p></div></section></div> }
+
+function LeagueView({ setView }: { setView: (view: string) => void }) { return <div className="view-page"><div className="view-heading"><div><p className="eyebrow">Your competition</p><h1>League center</h1><p className="subcopy">Create a league to play weekly IDP fantasy with your crew.</p></div><button className="gold-button"><Plus size={16} /> Create league</button></div><div className="league-grid"><section className="panel league-create"><div className="big-icon"><Users size={25} /></div><h2>Start your league</h2><p>Choose roster positions, scoring rules, and a weekly draft time. Invite managers when you&apos;re ready.</p><button className="gold-button">Create a league <ArrowRight size={15} /></button></section><section className="panel league-rules"><span className="panel-kicker">LEAGUE SETUP</span>{['Managers', 'Weekly draft', 'Scoring', 'Standings'].map((item, i) => <div className="rule-row" key={item}><span>0{i + 1}</span><strong>{item}</strong><em>{i === 0 ? 'Invite your crew' : 'Not configured'}</em></div>)}</section></div></div> }
+
+function SettingsView() { const rows = [['Tackles', '—'], ['Assisted tackles', '—'], ['Sacks', '—'], ['Interceptions', '—'], ['Forced fumbles', '—'], ['Fumble recoveries', '—'], ['Passes defended', '—'], ['Safeties', '—'], ['Defensive touchdowns', '—']]; return <div className="view-page"><div className="view-heading"><div><p className="eyebrow">League configuration</p><h1>Point settings</h1><p className="subcopy">Build a scoring system that rewards defenders for making plays.</p></div><button className="gold-button"><Settings2 size={16} /> Edit settings</button></div><section className="panel scoring-card"><div className="scoring-head"><div><span className="panel-kicker">IDP SCORING</span><h2>Defensive statistics</h2></div><span className="status-pill">League default</span></div><div className="scoring-table"><div className="scoring-labels"><span>STATISTIC</span><span>POINTS</span></div>{rows.map(([label, points]) => <div className="scoring-row" key={label}><span>{label}</span><strong>{points}</strong></div>)}</div></section></div> }
+
+function Overview({ setView }: { setView: (view: string) => void }) { return <div className="dashboard-view"><div className="welcome-row"><div><p className="eyebrow">Famous · Week 01</p><h1>Defend your<br /><em>legacy.</em></h1><p className="subcopy">The fantasy football platform built for individual defensive players.</p></div><button className="gold-button" onClick={() => setView('League')}><Plus size={16} /> Create league</button></div><section className="hero-card"><div className="hero-copy"><span className="live-tag"><span /> IDP FANTASY, REBUILT</span><h2>Own every<br /><strong>play.</strong></h2><p>Draft the defenders who change the game. Compete weekly. Leave a mark.</p><button className="gold-button" onClick={() => setView('Draft Room')}>Enter draft room <ArrowRight size={16} /></button></div><div className="hero-art"><div className="art-ring ring-one" /><div className="art-ring ring-two" /><div className="art-number">01</div><div className="art-label">DEFEND<br />YOUR<br />LEGACY</div></div></section><div className="section-title-row"><div><p className="eyebrow">Game center</p><h2>Your week at a glance</h2></div><span className="week-chip">WEEK 01</span></div><div className="dashboard-grid"><section className="panel week-panel"><div className="panel-top"><div><span className="panel-kicker">NEXT UP</span><h3>Weekly draft</h3></div><ClipboardList className="muted-icon" size={20} /></div><div className="empty-inline"><div className="inline-icon"><Zap size={19} /></div><div><strong>Draft room is waiting.</strong><p>Set up a league to unlock your weekly draft.</p></div></div><button className="outline-button" onClick={() => setView('Draft Room')}>View draft room <ArrowRight size={15} /></button></section><section className="panel league-panel"><div className="panel-top"><div><span className="panel-kicker">YOUR LEAGUES</span><h3>League center</h3></div><Users className="muted-icon" size={20} /></div><div className="league-empty"><div className="league-outline"><Crown size={19} /></div><strong>No leagues yet</strong><p>Build a league and invite your crew.</p><button className="gold-link" onClick={() => setView('League')}><Plus size={15} /> Create league</button></div></section></div><section className="panel roster-summary"><div><span className="panel-kicker">MY ROSTER</span><h2>Defensive depth chart</h2><p>Ten empty slots. One chance to own the week.</p></div><button className="outline-button" onClick={() => setView('My Roster')}>View roster <ArrowRight size={15} /></button></section></div> }
+
+export default function Page() { const [activeNav, setActiveNav] = useState('Overview'); const [menuOpen, setMenuOpen] = useState(false); const setView = (view: string) => { setActiveNav(view); setMenuOpen(false) }; const content = activeNav === 'Overview' ? <Overview setView={setView} /> : activeNav === 'My Roster' ? <RosterView setView={setView} /> : activeNav === 'Draft Room' ? <DraftView setView={setView} /> : activeNav === 'Free Agency' ? <FreeAgencyView /> : activeNav === 'League' ? <LeagueView setView={setView} /> : <SettingsView />; return <main className="app-shell"><aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}><div className="brand-row"><Logo /><span className="brand-name">FAMOUS</span><button className="close-menu" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={21} /></button></div><div className="league-switcher"><div className="league-avatar">+</div><div><span>Current league</span><strong>Set up a league</strong></div><ChevronDown size={15} /></div><nav aria-label="Main navigation">{navItems.map(({ label, icon: Icon }) => <button key={label} className={`nav-item ${activeNav === label ? 'active' : ''}`} onClick={() => setView(label)} type="button"><Icon size={18} />{label}</button>)}</nav><div className="sidebar-bottom"><div className="season-card"><Crown size={16} /><div><strong>Built for defenders</strong><span>Make every play count.</span></div></div><button className="profile-row" type="button"><div className="profile-avatar">F</div><span><strong>Your profile</strong><small>Set up your account</small></span><ChevronDown size={15} /></button></div></aside>{menuOpen && <button className="scrim" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}<div className="content-wrap"><header className="topbar"><button className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Open menu"><Menu size={22} /></button><div className="mobile-brand"><Logo small /><span>FAMOUS</span></div><div className="topbar-right"><button className="help-button">How it works</button><div className="top-avatar">F</div></div></header><div className="page-content">{content}</div><footer><span>FAMOUS © 2026</span><span>Individual defensive fantasy football.</span><button type="button"><Plus size={13} /> Invite a friend</button></footer></div></main> }
