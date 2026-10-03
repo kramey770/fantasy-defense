@@ -6,6 +6,7 @@ export const metadata: Metadata = {
   title: 'Famous — IDP Fantasy Football',
   description: 'Famous is weekly fantasy football built entirely around individual defensive players.',
   generator: 'v0.app',
+  manifest: '/manifest.json',
   icons: {
     icon: [
       {
