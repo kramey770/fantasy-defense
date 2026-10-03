@@ -34,24 +34,24 @@ type FormationName = '3-4' | '4-3' | '4-4' | 'Nickel' | 'Dime' | 'Quarter'
 
 const formationSlots: Record<FormationName, string[]> = {
   '3-4': ['RDE', 'DT', 'LDE', 'LOLB', 'MLB', 'MLB', 'ROLB', 'LCB', 'RCB', 'FS', 'SS'],
-  '4-3': ['RDE', 'DT', 'NT', 'LDE', 'LOLB', 'MLB', 'ROLB', 'LCB', 'RCB', 'FS', 'SS'],
-  '4-4': ['RDE', 'DT', 'NT', 'LDE', 'LOLB', 'MLB', 'ROLB', 'LCB', 'RCB', 'SS', 'FS'],
-  Nickel: ['RDE', 'DT', 'NT', 'LDE', 'MLB', 'WILL', 'LCB', 'NCB', 'RCB', 'FS', 'SS'],
-  Dime: ['RDE', 'DT', 'NT', 'LDE', 'LCB', 'LCB2', 'RCB', 'RCB2', 'FS', 'SS', 'DB'],
-  Quarter: ['RDE', 'DT', 'NT', 'LDE', 'LCB', 'LCB2', 'RCB', 'RCB2', 'FS', 'SS', 'DB'],
+  '4-3': ['RDE', 'DT', 'DT', 'LDE', 'LOLB', 'MLB', 'ROLB', 'LCB', 'RCB', 'FS', 'SS'],
+  '4-4': ['RDE', 'DT', 'DT', 'LDE', 'LOLB', 'MLB', 'ROLB', 'LCB', 'RCB', 'SS', 'FS'],
+  Nickel: ['RDE', 'DT', 'DT', 'LDE', 'MLB', 'WILL', 'LCB', 'NCB', 'RCB', 'FS', 'SS'],
+  Dime: ['RDE', 'DT', 'DT', 'LDE', 'LCB', 'LCB2', 'RCB', 'RCB2', 'FS', 'SS', 'DB'],
+  Quarter: ['RDE', 'DT', 'DT', 'LDE', 'LCB', 'LCB2', 'RCB', 'RCB2', 'FS', 'SS', 'DB'],
 }
 
 const formationCoordinates: Record<FormationName, Array<[number, number]>> = {
   '3-4': [[22, 20], [50, 20], [78, 20], [12, 43], [38, 43], [62, 43], [88, 43], [15, 73], [85, 73], [37, 88], [63, 88]],
   '4-3': [[15, 20], [38, 20], [62, 20], [85, 20], [24, 44], [50, 44], [76, 44], [15, 73], [85, 73], [37, 88], [63, 88]],
   '4-4': [[15, 20], [38, 20], [62, 20], [85, 20], [15, 45], [38, 45], [62, 45], [85, 45], [15, 73], [50, 88], [85, 73]],
-  Nickel: [[15, 20], [38, 20], [62, 20], [85, 20], [50, 43], [76, 43], [10, 70], [50, 70], [90, 70], [35, 88], [65, 88]],
+  Nickel: [[24, 18], [42, 18], [58, 18], [76, 18], [39, 47], [61, 47], [8, 72], [30, 66], [70, 66], [92, 72], [50, 88]],
   Dime: [[25, 20], [50, 20], [75, 20], [50, 42], [8, 67], [30, 67], [70, 67], [92, 67], [25, 88], [50, 88], [75, 88]],
   Quarter: [[25, 20], [50, 20], [75, 20], [50, 40], [8, 65], [30, 65], [50, 65], [70, 65], [92, 65], [30, 88], [70, 88]],
 }
 
 function FormationView({ formation, slots }: { formation: FormationName; slots: string[] }) {
-  return <div className="formation-field" aria-label={`${formation} defensive formation preview`}><div className="field-lines" />{slots.map((slot, index) => { const [left, top] = formationCoordinates[formation][index]; return <div className="formation-player" style={{ left: `${left}%`, top: `${top}%` }} key={`${slot}-${index}`}><div className="headshot-placeholder"><span>{slot.slice(0, 2)}</span></div><small>{slot}</small></div> })}</div>
+  return <div className="formation-field" aria-label={`${formation} defensive formation preview`}><div className="field-lines" />{slots.map((slot, index) => { const [left, top] = formationCoordinates[formation][index]; return <div className="formation-player" style={{ left: `${left}%`, top: `${top}%` }} key={`${slot}-${index}`}><div className="headshot-placeholder" aria-label={`${slot} player image placeholder`} /><small>{slot}</small></div> })}</div>
 }
 
 function FormationTeam({ go }: { go: (v: View) => void }) {
