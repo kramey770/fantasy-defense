@@ -3,8 +3,8 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Famous — IDP Fantasy Football',
-  description: 'Famous is weekly fantasy football built entirely around individual defensive players.',
+  title: 'Famous — Weekly IDP Fantasy Football',
+  description: 'Draft and manage a fresh NFL defensive roster every week in a two-team IDP fantasy league.',
   generator: 'v0.app',
   manifest: '/manifest.json',
   icons: {
