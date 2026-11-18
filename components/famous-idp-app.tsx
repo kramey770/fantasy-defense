@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import useSWR, { mutate } from 'swr'
 import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Menu, Search, Shield, Users, X } from 'lucide-react'
-import { defensiveStatCatalog, catalogCategories } from '@/lib/defensive-stat-catalog'
+import { defensiveStatCatalog } from '@/lib/defensive-stat-catalog'
 import { NFL_TEAMS, getNflTeam } from '@/lib/nfl-teams'
 import { ROSTER_LIMIT, STARTER_SLOTS, getNextPickTeam } from '@/lib/league/state'
 import type { DefensiveStats, LeagueAction, LeagueState, NflPlayer, RosterEntry } from '@/lib/league/types'
@@ -88,11 +88,14 @@ function RosterEntryCard({ entry, teamId, onOpen, onMove, onRelease }: { entry: 
 
 function LoadingState({ label }: { label: string }) { return <div className="loading-card"><span className="loading-pulse" />{label}</div> }
 
+const DEFAULT_FANTASY_POINTS: Record<string, string> = {
+  'Solo Tackles': '1', 'Assisted Tackles': '0.5', 'Combined Tackles': '1.5', 'Sacks': '3', 'Interceptions': '4', 'Forced Fumbles': '2', 'Fumble Recoveries': '2', 'Passes Defended': '1', 'Safeties': '4', 'Defensive Touchdowns': '6', 'Tackles for Loss': '1', 'Quarterback Hits': '0.5',
+}
+
 export default function FamousIdpApp() {
   const [view, setView] = useState<View>('team')
   const [menuOpen, setMenuOpen] = useState(false)
-  const [catalogCategory, setCatalogCategory] = useState('All')
-  const [catalogQuery, setCatalogQuery] = useState('')
+  const [scoringValues, setScoringValues] = useState<Record<string, string>>(() => Object.fromEntries(defensiveStatCatalog.map((stat) => [stat.id, DEFAULT_FANTASY_POINTS[stat.name] ?? '0'])))
   const [profile, setProfile] = useState<NflPlayer | null>(null)
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('All')
@@ -147,7 +150,7 @@ export default function FamousIdpApp() {
 
   function headerContent() {
     const title: Record<View, string> = { team: 'My Team', draft: 'Draft Room', players: 'Defenders', league: 'Mock League', teams: 'NFL Teams', 'lm-tools': 'LM Tools' }
-    const subtitle: Record<View, string> = { team: 'Set and manage this week’s defensive roster.', draft: 'A fresh snake draft every Wednesday.', players: 'Browse the full defensive player pool and season stats.', league: 'Two managers. One weekly IDP league.', teams: 'All 32 NFL teams, with consistent official marks.', 'lm-tools': 'Review the defensive statistics available to your league.' }
+    const subtitle: Record<View, string> = { team: 'Set and manage this week’s defensive roster.', draft: 'A fresh snake draft every Wednesday.', players: 'Browse the full defensive player pool and season stats.', league: 'Two managers. One weekly IDP league.', teams: 'All 32 NFL teams, with consistent official marks.', 'lm-tools': 'Set fantasy points for each stat.' }
     return <header className="main-header"><div><div className="eyebrow">FAMOUS · 2026 IDP SEASON</div><h1>{title[view]}</h1><p>{subtitle[view]}</p></div><div className="week-badge"><CalendarDays size={15} /><span>WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div></header>
   }
 
@@ -186,13 +189,7 @@ export default function FamousIdpApp() {
   }
 
   function renderCatalog() {
-    const matchingStats = defensiveStatCatalog.filter((stat) => {
-      const matchesCategory = catalogCategory === 'All' || stat.category === catalogCategory
-      const matchesSearch = `${stat.name} ${stat.subcategory} ${stat.description}`.toLowerCase().includes(catalogQuery.toLowerCase())
-      return matchesCategory && matchesSearch
-    })
-
-    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Defensive stat catalog</h2><p>Browse the stats available for your IDP league. Availability depends on the source and season.</p></div><span className="data-pill">{matchingStats.length} STATS</span></section><div className="lm-tools-filters"><label className="search-field"><Search size={17} /><span className="sr-only">Search defensive statistics</span><input value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="Search stats or categories" /></label><label className="filter-select"><span className="sr-only">Filter stat category</span><select value={catalogCategory} onChange={(event) => setCatalogCategory(event.target.value)}><option>All</option>{catalogCategories.map((category) => <option key={category}>{category}</option>)}</select><ChevronDown size={14} /></label></div><section className="panel lm-catalog-panel"><div className="lm-catalog-header"><span>STATISTIC</span><span>CATEGORY</span><span>TYPE</span><span>AVAILABILITY</span></div>{matchingStats.map((stat) => <article className="lm-catalog-row" key={stat.id}><div className="lm-catalog-stat"><strong>{stat.name}</strong><small>{stat.subcategory} · {stat.dataSource}</small><p>{stat.description}</p></div><span className="lm-category-cell">{stat.category}</span><span className="lm-type-cell">{stat.statType}</span><span className={`availability-pill availability-${stat.availability}`}>{stat.availability.replaceAll('-', ' ')}</span></article>)}{matchingStats.length === 0 && <p className="empty-copy">No stats match this search.</p>}</section></div>
+    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Scoring settings</h2></div></section><section className="panel lm-catalog-panel"><div className="scoring-edit-header"><span>STAT</span><span>FANTASY POINTS</span></div>{defensiveStatCatalog.map((stat) => <label className="scoring-edit-row" key={stat.id}><span>{stat.name}</span><input aria-label={`${stat.name} fantasy points`} type="number" min="0" max="100" step="0.1" inputMode="decimal" value={scoringValues[stat.id] ?? '0'} onChange={(event) => setScoringValues((values) => ({ ...values, [stat.id]: event.target.value }))} /></label>)}</section></div>
   }
 
   function renderTeams() {
