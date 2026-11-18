@@ -189,7 +189,13 @@ export default function FamousIdpApp() {
   }
 
   function renderCatalog() {
-    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Scoring settings</h2></div></section><section className="panel lm-catalog-panel"><div className="scoring-edit-header"><span>STAT</span><span>FANTASY POINTS</span></div>{defensiveStatCatalog.map((stat) => <label className="scoring-edit-row" key={stat.id}><span>{stat.name}</span><input aria-label={`${stat.name} fantasy points`} type="number" min="0" max="100" step="0.1" inputMode="decimal" value={scoringValues[stat.id] ?? '0'} onChange={(event) => setScoringValues((values) => ({ ...values, [stat.id]: event.target.value }))} /></label>)}</section></div>
+    const statSections = [
+      { title: 'Individual Player Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'individual' || stat.statType === 'derived') },
+      { title: 'Team Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'team') },
+      { title: 'Next Gen Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'next-gen') },
+    ]
+
+    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Scoring settings</h2></div></section>{statSections.map(({ title, stats }) => <section className="panel lm-stat-section" key={title}><h3>{title}</h3><div className="scoring-edit-header"><span>STAT</span><span>FANTASY POINTS</span></div>{stats.map((stat) => <label className="scoring-edit-row" key={stat.id}><span>{stat.name}</span><input aria-label={`${stat.name} fantasy points`} type="number" min="0" max="100" step="0.1" inputMode="decimal" value={scoringValues[stat.id] ?? '0'} onChange={(event) => setScoringValues((values) => ({ ...values, [stat.id]: event.target.value }))} /></label>)}</section>)}</div>
   }
 
   function renderTeams() {
