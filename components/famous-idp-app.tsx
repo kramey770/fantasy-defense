@@ -2,12 +2,13 @@
 
 import { useMemo, useState } from 'react'
 import useSWR, { mutate } from 'swr'
-import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Search, Shield, Users, X } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Menu, Search, Shield, Users, X } from 'lucide-react'
+import { defensiveStatCatalog, catalogCategories } from '@/lib/defensive-stat-catalog'
 import { NFL_TEAMS, getNflTeam } from '@/lib/nfl-teams'
 import { ROSTER_LIMIT, STARTER_SLOTS, getNextPickTeam } from '@/lib/league/state'
 import type { DefensiveStats, LeagueAction, LeagueState, NflPlayer, RosterEntry } from '@/lib/league/types'
 
-type View = 'team' | 'draft' | 'players' | 'league' | 'teams'
+type View = 'team' | 'draft' | 'players' | 'league' | 'teams' | 'lm-tools'
 type LeagueSnapshot = LeagueState & { revision: number }
 type PlayerResponse = { season: number; statsThrough: string; players: NflPlayer[]; error?: string; detail?: string }
 
@@ -89,6 +90,9 @@ function LoadingState({ label }: { label: string }) { return <div className="loa
 
 export default function FamousIdpApp() {
   const [view, setView] = useState<View>('team')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [catalogCategory, setCatalogCategory] = useState('All')
+  const [catalogQuery, setCatalogQuery] = useState('')
   const [profile, setProfile] = useState<NflPlayer | null>(null)
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('All')
@@ -142,8 +146,8 @@ export default function FamousIdpApp() {
   const nextDraftLabel = league ? new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(league.nextDraftAt)) : 'Wednesday'
 
   function headerContent() {
-    const title: Record<View, string> = { team: 'My Team', draft: 'Draft Room', players: 'Defenders', league: 'Mock League', teams: 'NFL Teams' }
-    const subtitle: Record<View, string> = { team: 'Set and manage this week’s defensive roster.', draft: 'A fresh snake draft every Wednesday.', players: 'Browse the full defensive player pool and season stats.', league: 'Two managers. One weekly IDP league.', teams: 'All 32 NFL teams, with consistent official marks.' }
+    const title: Record<View, string> = { team: 'My Team', draft: 'Draft Room', players: 'Defenders', league: 'Mock League', teams: 'NFL Teams', 'lm-tools': 'LM Tools' }
+    const subtitle: Record<View, string> = { team: 'Set and manage this week’s defensive roster.', draft: 'A fresh snake draft every Wednesday.', players: 'Browse the full defensive player pool and season stats.', league: 'Two managers. One weekly IDP league.', teams: 'All 32 NFL teams, with consistent official marks.', 'lm-tools': 'Review the defensive statistics available to your league.' }
     return <header className="main-header"><div><div className="eyebrow">FAMOUS · 2026 IDP SEASON</div><h1>{title[view]}</h1><p>{subtitle[view]}</p></div><div className="week-badge"><CalendarDays size={15} /><span>WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div></header>
   }
 
@@ -181,20 +185,30 @@ export default function FamousIdpApp() {
     <section className="panel league-rosters-panel"><div className="section-heading"><div><span className="eyebrow">ROSTER COMPARISON</span><h2>League rosters</h2></div><button className="text-action" onClick={() => setView('team')}>Manage mine <ArrowRight size={14} /></button></div>{league.teams.map((team) => <div className="opponent-roster-block" key={team.id}><div className="opponent-heading"><strong>{team.name}</strong><span>{team.roster.length} players · {teamScore(team.roster).toFixed(1)} pts</span></div>{team.roster.length ? team.roster.map((entry) => <RosterEntryCard key={entry.player.id} entry={entry} teamId={team.id} onOpen={setProfile} />) : <p className="empty-copy">No defenders drafted yet.</p>}</div>)}</section><section className="panel scoring-panel"><div className="section-heading"><div><span className="eyebrow">SCORING SETTINGS</span><h2>IDP standard</h2></div><BarChart3 size={18} /></div><div className="scoring-grid">{[['Solo tackle', '1.0'], ['Assisted tackle', '0.5'], ['Sack', '3.0'], ['Interception', '4.0'], ['Forced fumble', '2.0'], ['Fumble recovery', '2.0'], ['Pass defended', '1.0'], ['Safety', '4.0'], ['Defensive TD', '6.0'], ['Tackle for loss', '1.0'], ['QB hit', '0.5']].map(([name, value]) => <div key={name}><span>{name}</span><strong>{value}</strong></div>)}</div></section><button className="reset-demo-button" onClick={() => safely({ type: 'reset' })}>Reset shared demo league</button></div>
   }
 
+  function renderCatalog() {
+    const matchingStats = defensiveStatCatalog.filter((stat) => {
+      const matchesCategory = catalogCategory === 'All' || stat.category === catalogCategory
+      const matchesSearch = `${stat.name} ${stat.subcategory} ${stat.description}`.toLowerCase().includes(catalogQuery.toLowerCase())
+      return matchesCategory && matchesSearch
+    })
+
+    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Defensive stat catalog</h2><p>Browse the stats available for your IDP league. Availability depends on the source and season.</p></div><span className="data-pill">{matchingStats.length} STATS</span></section><div className="lm-tools-filters"><label className="search-field"><Search size={17} /><span className="sr-only">Search defensive statistics</span><input value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} placeholder="Search stats or categories" /></label><label className="filter-select"><span className="sr-only">Filter stat category</span><select value={catalogCategory} onChange={(event) => setCatalogCategory(event.target.value)}><option>All</option>{catalogCategories.map((category) => <option key={category}>{category}</option>)}</select><ChevronDown size={14} /></label></div><section className="panel lm-catalog-panel"><div className="lm-catalog-header"><span>STATISTIC</span><span>CATEGORY</span><span>TYPE</span><span>AVAILABILITY</span></div>{matchingStats.map((stat) => <article className="lm-catalog-row" key={stat.id}><div className="lm-catalog-stat"><strong>{stat.name}</strong><small>{stat.subcategory} · {stat.dataSource}</small><p>{stat.description}</p></div><span className="lm-category-cell">{stat.category}</span><span className="lm-type-cell">{stat.statType}</span><span className={`availability-pill availability-${stat.availability}`}>{stat.availability.replaceAll('-', ' ')}</span></article>)}{matchingStats.length === 0 && <p className="empty-copy">No stats match this search.</p>}</section></div>
+  }
+
   function renderTeams() {
     return <div className="screen-stack"><section className="panel teams-intro"><span className="eyebrow">NFL DIRECTORY</span><h2>Every team. One visual system.</h2><p>Team marks are served from ESPN’s public team-logo CDN, with the same size and treatment throughout the app.</p></section><div className="nfl-team-grid">{NFL_TEAMS.map((team) => <article className="panel nfl-team-card" key={team.abbreviation}><span className="nfl-team-logo"><img src={team.logo} alt={`${team.name} logo`} loading="lazy" onError={(event) => { event.currentTarget.style.display = 'none' }} /></span><strong>{team.name}</strong><span>{team.abbreviation}</span></article>)}</div></div>
   }
 
   const navItems: { id: View; label: string; icon: typeof Shield }[] = [
     { id: 'team', label: 'My Team', icon: Shield }, { id: 'draft', label: 'Draft', icon: ClipboardList },
-    { id: 'players', label: 'Players', icon: Search }, { id: 'league', label: 'League', icon: Users }, { id: 'teams', label: 'NFL Teams', icon: Activity },
+    { id: 'players', label: 'Players', icon: Search }, { id: 'league', label: 'League', icon: Users }, { id: 'teams', label: 'NFL Teams', icon: Activity }, { id: 'lm-tools', label: 'LM Tools', icon: BarChart3 },
   ]
 
-  if (leagueError) return <main className="app-error"><h1>Mock league unavailable</h1><p>{leagueError.message}. Confirm the Neon database is connected, then reload this preview.</p></main>
+  if (leagueError) return <main className="app-error"><h1>Mock league unavailable</h1><p>{leagueError.message}. Reload the page to try again.</p></main>
 
-  return <main className="famous-app"><aside className="desktop-sidebar"><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span></div><div className="sidebar-league"><span className="sidebar-league-mark">F</span><span><small>ACTIVE LEAGUE</small><strong>Famous Weekly</strong></span><ChevronDown size={14} /></div><nav aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => setView(id)}><Icon size={18} />{label}{id === 'draft' && league?.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="sidebar-bottom"><span className="online-indicator" /><span>Shared mock league</span><small>Two managers · weekly reset</small></div></aside>
-    <div className="app-content"><div className="mobile-topline"><span className="mobile-brand-lockup"><img src="/famous-pirate.png" alt="" />FAMOUS</span><span className="mobile-week-mark">WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div><div className="main-content-inner">{headerContent()}{message && view !== 'draft' && <div className="inline-alert" role="alert">{message}</div>}{view === 'team' ? renderTeam() : view === 'draft' ? renderDraft() : view === 'players' ? renderPlayers() : view === 'league' ? renderLeague() : renderTeams()}<footer className="app-footer"><span>Player feed: Sleeper API</span><span>Stats: nflverse · free, non-live data</span></footer></div></div>
-    <nav className="mobile-nav" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={view === id ? 'mobile-nav-active' : ''} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={19} /><span>{label === 'My Team' ? 'Roster' : label}</span></button>)}</nav>
+  return <main className="famous-app"><aside className={`desktop-sidebar ${menuOpen ? 'mobile-sidebar-open' : ''}`}><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span><button className="drawer-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><X size={20} /></button></div><div className="sidebar-league"><span className="sidebar-league-mark">F</span><span><small>ACTIVE LEAGUE</small><strong>Famous Weekly</strong></span><ChevronDown size={14} /></div><nav aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => { setView(id); setMenuOpen(false) }} aria-current={view === id ? 'page' : undefined}><Icon size={18} />{label}{id === 'draft' && league?.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="sidebar-bottom"><span className="online-indicator" /><span>Shared mock league</span><small>Two managers · weekly reset</small></div></aside>
+    {menuOpen && <button className="sidebar-scrim" aria-label="Close navigation menu" onClick={() => setMenuOpen(false)} />}
+    <div className="app-content"><div className="mobile-topline"><button className="menu-toggle" onClick={() => setMenuOpen(true)} aria-label="Open page navigation" aria-expanded={menuOpen}><Menu size={23} /></button><span className="mobile-brand-lockup"><img src="/famous-pirate.png" alt="" />FAMOUS</span><span className="mobile-week-mark">WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div><div className="main-content-inner">{headerContent()}{message && view !== 'draft' && <div className="inline-alert" role="alert">{message}</div>}{view === 'team' ? renderTeam() : view === 'draft' ? renderDraft() : view === 'players' ? renderPlayers() : view === 'league' ? renderLeague() : view === 'teams' ? renderTeams() : renderCatalog()}<footer className="app-footer"><span>Player feed: Sleeper API</span><span>Stats: nflverse · free, non-live data</span></footer></div></div>
     {profile && <div className="profile-backdrop" onClick={() => setProfile(null)}><div className="profile-dialog-wrap" onClick={(event) => event.stopPropagation()}><PlayerProfile player={profile} onClose={() => setProfile(null)} /></div></div>}
     {leagueLoading && <div className="sync-indicator" aria-live="polite"><span className="loading-pulse" /> Syncing league</div>}
   </main>
