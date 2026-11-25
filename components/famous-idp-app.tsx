@@ -1,16 +1,54 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import useSWR, { mutate } from 'swr'
-import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Menu, Search, Shield, Users, X } from 'lucide-react'
+import { authClient } from '@/lib/auth/client'
+import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Search, Settings2, Shield, UserRound, Users, X } from 'lucide-react'
 import { defensiveStatCatalog } from '@/lib/defensive-stat-catalog'
+import { IDP_SCORING_RULES } from '@/lib/league/scoring'
 import { NFL_TEAMS, getNflTeam } from '@/lib/nfl-teams'
-import { ROSTER_LIMIT, STARTER_SLOTS, getNextPickTeam } from '@/lib/league/state'
-import type { DefensiveStats, LeagueAction, LeagueState, NflPlayer, RosterEntry } from '@/lib/league/types'
+import { applyLeagueAction, compatibleSlot, createInitialLeague, DEFAULT_FORMATION, ROSTER_LIMIT, STARTER_SLOTS, getNextPickTeam, getStarterSlots } from '@/lib/league/state'
+import { calculateIdpPoints } from '@/lib/league/matchups'
+import type { DefensiveFormation, DefensiveStats, LeagueAction, LeagueState, MockTeam, NflMatchupData, NflPlayer, NflTeamMatchup, RosterEntry } from '@/lib/league/types'
 
 type View = 'team' | 'draft' | 'players' | 'league' | 'teams' | 'lm-tools'
 type LeagueSnapshot = LeagueState & { revision: number }
-type PlayerResponse = { season: number; statsThrough: string; players: NflPlayer[]; error?: string; detail?: string }
+type LeagueDirectoryResponse = { leagues: { leagueId: string; name: string; season: number; currentWeek: number; draftStatus: string; teamLimit: number; memberId: string; teamName: string; role: string }[] }
+type PersistedRosterEntry = { memberId: string; playerId: string; slot: string | null; player: NflPlayer }
+type PersistedPick = { memberId: string; number: number; round: number; player: NflPlayer }
+type ManagedMember = { id: string; displayName: string; teamName: string; role: string; formation: DefensiveFormation; wins: number; losses: number; ties: number; pointsFor: number; pointsAgainst: number; roster: PersistedRosterEntry[]; picks: PersistedPick[] }
+type ManagedLeagueDetails = {
+  league: { id: string; name: string; season: number; currentWeek: number; teamLimit: number; rosterLimit: number; draftStatus: 'scheduled' | 'active' | 'complete'; nextDraftAt: string; scoring: Record<string, number> }
+  members: ManagedMember[]
+  currentMemberId: string
+  currentMemberRole: string
+  formation: DefensiveFormation
+  matchups: { id: string; week: number; homeMemberId: string; awayMemberId: string; homePoints: number; awayPoints: number; isFinal: boolean }[]
+}
+type PlayerResponse = {
+  season: number
+  statsThrough: string
+  statsThroughWeek: number | null
+  statsError: string | null
+  matchupError: string | null
+  matchups: NflMatchupData
+  players: NflPlayer[]
+  error?: string
+  detail?: string
+}
+type PlayerSort =
+  | 'points' | 'pointsPerGame' | 'matchup' | 'tackles' | 'name' | 'team' | 'position'
+  | 'rank' | 'games' | 'soloTackles' | 'sacks' | 'interceptions' | 'passesDefended'
+  | 'forcedFumbles' | 'fumblesRecovered' | 'defensiveTouchdowns'
+type ProfileTab = 'overview' | 'game-log' | 'matchup'
+const PLAYER_SORTS: PlayerSort[] = [
+  'pointsPerGame', 'points', 'matchup', 'tackles', 'name', 'team', 'position', 'rank', 'games',
+  'soloTackles', 'sacks', 'interceptions', 'passesDefended', 'forcedFumbles', 'fumblesRecovered', 'defensiveTouchdowns',
+]
+
+function isPlayerSort(value: string): value is PlayerSort {
+  return PLAYER_SORTS.some((option) => option === value)
+}
 
 const fetchJson = async <T,>(url: string): Promise<T> => {
   const response = await fetch(url, { cache: 'no-store' })
@@ -23,19 +61,77 @@ const STAT_LABELS: { key: keyof DefensiveStats; label: string; short: string }[]
   { key: 'games', label: 'Games played', short: 'GP' }, { key: 'soloTackles', label: 'Solo tackles', short: 'SOLO' },
   { key: 'assistedTackles', label: 'Assisted tackles', short: 'AST' }, { key: 'tackles', label: 'Total tackles', short: 'TKL' },
   { key: 'sacks', label: 'Sacks', short: 'SACK' }, { key: 'sackYards', label: 'Sack yards', short: 'SCK YDS' },
-  { key: 'tacklesForLoss', label: 'Tackles for loss', short: 'TFL' }, { key: 'quarterbackHits', label: 'Quarterback hits', short: 'QB HIT' },
-  { key: 'interceptions', label: 'Interceptions', short: 'INT' }, { key: 'interceptionYards', label: 'Interception yards', short: 'INT YDS' },
-  { key: 'passesDefended', label: 'Passes defended', short: 'PD' }, { key: 'forcedFumbles', label: 'Forced fumbles', short: 'FF' },
+  { key: 'tacklesForLoss', label: 'Tackles for loss', short: 'TFL' }, { key: 'tacklesForLossYards', label: 'Tackle for loss yards', short: 'TFL YDS' },
+  { key: 'missedTackles', label: 'Missed tackles', short: 'MTKL' }, { key: 'quarterbackHits', label: 'Quarterback hits', short: 'QB HIT' },
+  { key: 'quarterbackHurries', label: 'Quarterback hurries', short: 'QB HURRY' }, { key: 'quarterbackKnockdowns', label: 'Quarterback knockdowns', short: 'QB KD' },
+  { key: 'battedPasses', label: 'Batted passes', short: 'BAT' }, { key: 'interceptions', label: 'Interceptions', short: 'INT' },
+  { key: 'interceptionYards', label: 'Interception return yards', short: 'INT YDS' },
+  { key: 'interceptionReturnTouchdowns', label: 'Interception return touchdowns', short: 'INT TD' },
+  { key: 'interceptionReturns', label: 'Interception returns', short: 'INT RET' },
+  { key: 'passesDefended', label: 'Passes defended', short: 'PD' }, { key: 'defensiveTargets', label: 'Defensive targets', short: 'TGT' },
+  { key: 'defensiveCompletionsAllowed', label: 'Defensive completions allowed', short: 'COMP ALW' }, { key: 'forcedFumbles', label: 'Forced fumbles', short: 'FF' },
   { key: 'fumblesRecovered', label: 'Fumble recoveries', short: 'FR' }, { key: 'fumbleRecoveryYards', label: 'Fumble recovery yards', short: 'FR YDS' },
   { key: 'safeties', label: 'Safeties', short: 'SFTY' }, { key: 'defensiveTouchdowns', label: 'Defensive touchdowns', short: 'TD' },
-  { key: 'missedTackles', label: 'Missed tackles', short: 'MTKL' },
+  { key: 'specialTeamsTackles', label: 'Special teams tackles', short: 'ST TKL' },
+  { key: 'specialTeamsAssistedTackles', label: 'Special teams assisted tackles', short: 'ST AST' },
+  { key: 'blockedKicksPunts', label: 'Blocked kicks/punts', short: 'BLK' },
+  { key: 'specialTeamsForcedFumbles', label: 'Special teams forced fumbles', short: 'ST FF' },
+  { key: 'specialTeamsFumbleRecoveries', label: 'Special teams fumble recoveries', short: 'ST FR' },
+  { key: 'blitzes', label: 'Blitzes', short: 'BLITZ' },
 ]
 
 function points(stats: DefensiveStats) {
-  return stats.soloTackles + stats.assistedTackles * 0.5 + stats.sacks * 3 + stats.interceptions * 4 + stats.forcedFumbles * 2 + stats.fumblesRecovered * 2 + stats.passesDefended + stats.safeties * 4 + stats.defensiveTouchdowns * 6 + stats.tacklesForLoss + stats.quarterbackHits * 0.5
+  return calculateIdpPoints(stats)
+}
+
+function ScoringRulesPanel({ compact = false }: { compact?: boolean }) {
+  const categories = [...new Set(IDP_SCORING_RULES.map((rule) => rule.category))]
+  return <section className={`panel scoring-panel ${compact ? 'scoring-panel-compact' : ''}`} aria-label="Defensive fantasy scoring system version 1.1">
+    <div className="section-heading"><div><span className="eyebrow">DEFAULT SCORING · V1.1</span><h2>Defensive fantasy scoring system</h2></div><BarChart3 size={18} /></div>
+    <div className="scoring-category-grid">{categories.map((category) => <div className="scoring-category" key={category}>
+      <h3>{category}</h3>
+      <div className="scoring-grid">{IDP_SCORING_RULES.filter((rule) => rule.category === category).map(({ label, points: value, key }) => <div key={key}><span>{label}</span><strong>{value > 0 ? '+' : ''}{Number.isInteger(value) ? value.toFixed(1) : value}</strong></div>)}</div>
+    </div>)}</div>
+  </section>
 }
 
 function teamScore(roster: RosterEntry[]) { return roster.reduce((sum, entry) => sum + points(entry.player.stats), 0) }
+
+function getPlayerMatchup(player: NflPlayer, matchups?: NflMatchupData): NflTeamMatchup | undefined {
+  const team = getNflTeam(player.team)?.abbreviation ?? player.team
+  return matchups?.teams[team]
+}
+
+function sortPlayers(players: NflPlayer[], sortBy: PlayerSort, matchups?: NflMatchupData, positionRanks?: Map<string, { rank: number; total: number }>) {
+  return players.slice().sort((a, b) => {
+    if (sortBy === 'name') return a.name.localeCompare(b.name)
+    if (sortBy === 'team') {
+      const teamCompare = (getNflTeam(a.team)?.name ?? a.team).localeCompare(getNflTeam(b.team)?.name ?? b.team)
+      if (teamCompare) return teamCompare
+    } else if (sortBy === 'position') {
+      const positionCompare = a.position.localeCompare(b.position)
+      if (positionCompare) return positionCompare
+    } else if (sortBy === 'rank') {
+      const aRank = positionRanks?.get(a.id)?.rank ?? Number.MAX_SAFE_INTEGER
+      const bRank = positionRanks?.get(b.id)?.rank ?? Number.MAX_SAFE_INTEGER
+      if (aRank !== bRank) return aRank - bRank
+    } else if (sortBy === 'pointsPerGame') {
+      const aPoints = a.stats.games ? points(a.stats) / a.stats.games : -1
+      const bPoints = b.stats.games ? points(b.stats) / b.stats.games : -1
+      if (aPoints !== bPoints) return bPoints - aPoints
+    } else if (['tackles', 'games', 'soloTackles', 'sacks', 'interceptions', 'passesDefended', 'forcedFumbles', 'fumblesRecovered', 'defensiveTouchdowns'].includes(sortBy)) {
+      const key = sortBy === 'tackles' ? 'tackles' : sortBy as keyof DefensiveStats
+      if (a.stats[key] !== b.stats[key]) return b.stats[key] - a.stats[key]
+    } else if (sortBy === 'matchup') {
+      const aRank = getPlayerMatchup(a, matchups)?.pointsAllowed[a.group]?.rank ?? -1
+      const bRank = getPlayerMatchup(b, matchups)?.pointsAllowed[b.group]?.rank ?? -1
+      if (aRank !== bRank) return bRank === -1 ? 1 : aRank === -1 ? -1 : aRank - bRank
+    } else if (points(a.stats) !== points(b.stats)) {
+      return points(b.stats) - points(a.stats)
+    }
+    return a.name.localeCompare(b.name)
+  })
+}
 
 function displayHeight(height: string | null) {
   const inches = Number(height)
@@ -51,7 +147,8 @@ function TeamLogo({ team, large = false }: { team: string; large?: boolean }) {
 
 function PlayerPhoto({ player, large = false }: { player: NflPlayer; large?: boolean }) {
   return <span className={`player-photo ${large ? 'player-photo-large' : ''}`}>
-    {player.headshot ? <img src={player.headshot} alt={`${player.name} player portrait`} loading="lazy" onError={(event) => { event.currentTarget.style.display = 'none' }} /> : <span aria-hidden="true">{player.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}</span>}
+    <UserRound className="player-photo-fallback" size={large ? 25 : 16} aria-hidden="true" />
+    {player.headshot && <img src={player.headshot} alt={`${player.name} player portrait`} loading="lazy" onError={(event) => { event.currentTarget.style.opacity = '0' }} />}
   </span>
 }
 
@@ -59,67 +156,259 @@ function PlayerButton({ player, onOpen }: { player: NflPlayer; onOpen: (player: 
   return <button className="player-name-button" onClick={() => onOpen(player)}>{player.name}</button>
 }
 
-function PlayerProfile({ player, onClose }: { player: NflPlayer; onClose: () => void }) {
+function PlayerProfile({ player, positionRank, matchup, matchupError, statsError, season, statsThrough, onClose }: { player: NflPlayer; positionRank: { rank: number; total: number } | null; matchup?: NflTeamMatchup; matchupError: string | null; statsError: string | null; season: number; statsThrough: string; onClose: () => void }) {
+  const [tab, setTab] = useState<ProfileTab>('overview')
   const team = getNflTeam(player.team)
   const stats = player.stats
   const perGame = (value: number) => stats.games ? (value / stats.games).toFixed(1) : '0.0'
+  const rating = matchup?.pointsAllowed[player.group]
+  const weeks = player.weeklyStats ?? []
   return <section className="profile-page" role="dialog" aria-modal="true" aria-labelledby="profile-title">
     <div className="profile-toolbar"><button className="icon-control" onClick={onClose} aria-label="Close player profile"><ArrowLeft size={19} /></button><span>PLAYER PROFILE</span><button className="icon-control" onClick={onClose} aria-label="Close profile"><X size={19} /></button></div>
-    <div className="profile-hero"><div className="profile-player-art"><PlayerPhoto player={player} large /><TeamLogo team={player.team} large /></div><div className="profile-identity"><span className="eyebrow">{team?.name ?? player.team} · {player.position}</span><h1 id="profile-title">{player.name}</h1><p>2026 regular season · defensive statistics</p><div className="profile-tags"><span>{player.group}</span><span>#{player.number ?? '—'}</span><span>{player.injuryStatus}</span></div></div></div>
-    <div className="profile-quick-stats"><div><strong>{stats.tackles}</strong><span>TACKLES</span></div><div><strong>{stats.sacks}</strong><span>SACKS</span></div><div><strong>{stats.interceptions}</strong><span>INT</span></div><div><strong>{points(stats).toFixed(1)}</strong><span>IDP PTS</span></div></div>
-    <div className="profile-content-grid"><section className="panel profile-stat-panel"><div className="section-heading"><div><span className="eyebrow">SEASON TOTALS</span><h2>Defensive stat line</h2></div><span className="data-pill">{stats.games} GP</span></div><div className="full-stat-grid">{STAT_LABELS.map(({ key, label }) => <div className="full-stat-cell" key={key}><span>{label}</span><strong>{stats[key]}</strong><small>{perGame(stats[key])} / game</small></div>)}</div></section><aside className="panel profile-bio"><span className="eyebrow">PLAYER DETAILS</span><h2>At a glance</h2><dl><div><dt>Team</dt><dd>{team?.name ?? player.team}</dd></div><div><dt>Position</dt><dd>{player.position} · {player.group}</dd></div><div><dt>Number</dt><dd>{player.number ? `#${player.number}` : '—'}</dd></div><div><dt>Height</dt><dd>{displayHeight(player.height)}</dd></div><div><dt>Weight</dt><dd>{player.weight ? `${player.weight} lb` : '—'}</dd></div><div><dt>Age</dt><dd>{player.age ?? '—'}</dd></div><div><dt>College</dt><dd>{player.college ?? '—'}</dd></div><div><dt>Fantasy points</dt><dd>{points(stats).toFixed(1)}</dd></div></dl></aside></div>
-    <p className="data-source-note">Stats are sourced from nflverse’s free weekly player dataset. Player bio and roster details are provided by Sleeper’s free NFL player feed. Figures may lag the latest game. Missed tackle totals are not included in the free stat feed and appear as zero.</p>
+    <div className="profile-hero"><div className="profile-player-art"><PlayerPhoto player={player} large /><TeamLogo team={player.team} large /></div><div className="profile-identity"><span className="eyebrow">{team?.name ?? player.team} · {player.position}</span><h1 id="profile-title">{player.name}</h1><p>{season} regular season · defensive statistics</p><div className="profile-tags"><span>{player.position}</span><span>#{player.number ?? '—'}</span><span>{player.injuryStatus}</span></div></div></div>
+    <dl className="profile-bio-strip"><div><dt>Team</dt><dd>{team?.name ?? player.team}</dd></div><div><dt>Position</dt><dd>{player.position} · {player.group}</dd></div><div><dt>Number</dt><dd>{player.number ? `#${player.number}` : '—'}</dd></div><div><dt>Height</dt><dd>{displayHeight(player.height)}</dd></div><div><dt>Weight</dt><dd>{player.weight ? `${player.weight} lb` : '—'}</dd></div><div><dt>Age</dt><dd>{player.age ?? '—'}</dd></div><div><dt>College</dt><dd>{player.college ?? '—'}</dd></div><div><dt>Season IDP rank</dt><dd>{positionRank ? `#${positionRank.rank} of ${positionRank.total}` : '—'}</dd></div></dl>
+    <ScoringRulesPanel compact />
+    <div className="profile-tabs" role="tablist" aria-label="Player profile sections">
+      {([['overview', 'Overview'], ['game-log', 'Game log'], ['matchup', 'Next matchup']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'profile-tab-active' : ''} onClick={() => setTab(id)}>{label}</button>)}
+    </div>
+    {tab === 'overview' && <section className="panel profile-stat-panel"><div className="section-heading"><div><span className="eyebrow">SEASON TOTALS</span><h2>Defensive stat line</h2></div><span className="data-pill">{stats.games} GP · {points(stats).toFixed(1)} PTS</span></div><div className="plain-stat-table"><div className="plain-stat-header"><span>STATISTIC</span><span>SEASON</span><span>PER GAME</span><span>PTS / EVENT</span></div>{STAT_LABELS.map(({ key, label }) => { const scoringValue = IDP_SCORING_RULES.find((rule) => rule.key === key)?.points; return <div className="plain-stat-row" key={key}><span>{label}</span><strong>{stats[key]}</strong><span>{perGame(stats[key])}</span><span>{scoringValue === undefined ? '—' : `${scoringValue > 0 ? '+' : ''}${scoringValue}`}</span></div> })}</div></section>}
+    {tab === 'game-log' && <section className="panel profile-log-panel"><div className="section-heading"><div><span className="eyebrow">WEEKLY PRODUCTION</span><h2>Recent game log</h2></div><span className="data-pill">{weeks.length} GAMES</span></div>{weeks.length ? <div className="profile-log-scroll"><div className="profile-log-table"><div className="profile-log-header"><span>WEEK</span><span>OPP</span><span>TKL · 0</span><span>SACK · 4</span><span>INT · 5</span><span>PD · 2.5</span><span>IDP PTS</span></div>{weeks.slice(0, 8).map((week) => <div className="profile-log-row" key={week.week}><strong>W{week.week}</strong><span>{week.opponent ?? '—'}</span><span>{week.stats.tackles}</span><span>{week.stats.sacks}</span><span>{week.stats.interceptions}</span><span>{week.stats.passesDefended}</span><strong>{points(week.stats).toFixed(1)}</strong></div>)}</div></div> : <p className="empty-copy">Weekly game logs are not available for this player yet.</p>}</section>}
+    {tab === 'matchup' && <section className="panel profile-matchup-panel"><span className="eyebrow">UPCOMING NFL MATCHUP · WEEK {matchup?.week ?? '—'}</span>{matchupError ? <p className="empty-copy">{matchupError}</p> : matchup?.isBye ? <div className="profile-bye-state"><h2>Bye week</h2><p>{team?.name ?? player.team} is not scheduled to play in NFL week {matchup.week}.</p></div> : matchup?.opponent ? <><div className="profile-matchup-opponent"><TeamLogo team={matchup.opponent} large /><div><span>{matchup.home ? 'HOME VS' : 'AWAY AT'}</span><h2>{getNflTeam(matchup.opponent)?.name ?? matchup.opponent}</h2><small>{player.group} matchup</small></div></div>{rating?.pointsAllowedPerGame === null || !rating ? <p className="empty-copy">{statsError ?? 'Not enough completed games to rank this matchup yet.'}</p> : <div className="profile-matchup-rating"><div><strong>{rating.pointsAllowedPerGame.toFixed(1)}</strong><span>IDP points allowed / game</span></div><div><strong>#{rating.rank} <small>/ {rating.rankedTeams}</small></strong><span>Ranked from toughest to easiest</span></div><div><strong>{rating.games}</strong><span>Opponent games in sample</span></div></div>}</> : <p className="empty-copy">{matchupError ?? 'The upcoming NFL schedule is not available yet.'}</p>}</section>}
+    <p className="data-source-note">Player bio: Sleeper. Weekly statistics and NFL schedules: nflverse. Matchup ranks are based on completed regular-season games and IDP points allowed to the player’s position group (rank 1 = fewest allowed, toughest matchup). Stats through {statsThrough}. Missing tackle totals are not included in the free stat feed.</p>
   </section>
 }
 
-function PlayerStatTable({ players, onOpen, onDraft, draftedIds, showDraftButton = false }: { players: NflPlayer[]; onOpen: (player: NflPlayer) => void; onDraft?: (player: NflPlayer) => void; draftedIds: Set<string>; showDraftButton?: boolean }) {
-  return <div className="player-list-wrap"><div className="player-list-heading"><span>PLAYER</span><span>TEAM</span><span>POS</span><span>TKL</span><span>SACK</span><span>INT</span><span>PD</span><span>FF</span><span>PTS</span>{showDraftButton && <span>PICK</span>}</div>
-    {players.map((player) => <div className="player-list-row" key={player.id}><div className="player-cell"><PlayerPhoto player={player} /><span><PlayerButton player={player} onOpen={onOpen} /><small>{player.position} · {player.injuryStatus}</small></span></div><div className="team-cell"><TeamLogo team={player.team} /><span>{getNflTeam(player.team)?.abbreviation ?? player.team}</span></div><span className="player-pos-chip">{player.group}</span><span>{player.stats.tackles}</span><span>{player.stats.sacks}</span><span>{player.stats.interceptions}</span><span>{player.stats.passesDefended}</span><span>{player.stats.forcedFumbles}</span><strong className="points-value">{points(player.stats).toFixed(1)}</strong>{showDraftButton && <span>{draftedIds.has(player.id) ? <span className="picked-label">PICKED</span> : <button className="pick-button" onClick={() => onDraft?.(player)}>Draft</button>}</span>}</div>)}
+function PlayerMatchupCell({ player, matchup }: { player: NflPlayer; matchup?: NflTeamMatchup }) {
+  const rating = matchup?.pointsAllowed[player.group]
+  if (!matchup) return <div className="player-matchup-cell"><span className="matchup-unavailable">NOT AVAILABLE</span></div>
+  if (matchup.isBye) return <div className="player-matchup-cell"><span className="bye-chip">BYE · W{matchup.week}</span></div>
+  if (!matchup.opponent) return <div className="player-matchup-cell"><span className="matchup-unavailable">NOT SCHEDULED</span></div>
+  return <div className="player-matchup-cell"><span className="player-next-opponent"><TeamLogo team={matchup.opponent} />{matchup.home ? 'vs' : '@'} {getNflTeam(matchup.opponent)?.abbreviation ?? matchup.opponent}</span><small>{rating?.rank ? `#${rating.rank}/${rating.rankedTeams} tough · ` : ''}{rating?.pointsAllowedPerGame !== null && rating ? `${rating.pointsAllowedPerGame.toFixed(1)} FPA/G` : 'FPA not ranked'}{rating?.games ? ` · ${rating.games} GP` : ''}</small></div>
+}
+
+function PlayerSortSelect({ value, onChange }: { value: PlayerSort; onChange: (value: PlayerSort) => void }) {
+  return <label className="filter-select sort-select"><span className="sr-only">Sort defenders</span><select value={value} onChange={(event) => { if (isPlayerSort(event.target.value)) onChange(event.target.value) }}>
+    <option value="pointsPerGame">IDP PTS / game</option><option value="points">Season IDP points</option><option value="matchup">Easiest matchup</option>
+    <option value="rank">Position rank</option><option value="name">Player name</option><option value="team">NFL team</option><option value="position">Position</option>
+    <option value="games">Games played</option><option value="tackles">Total tackles</option><option value="soloTackles">Solo tackles</option>
+    <option value="sacks">Sacks</option><option value="interceptions">Interceptions</option><option value="passesDefended">Passes defended</option>
+    <option value="forcedFumbles">Forced fumbles</option><option value="fumblesRecovered">Fumble recoveries</option><option value="defensiveTouchdowns">Defensive touchdowns</option>
+  </select><ChevronDown size={14} /></label>
+}
+
+function PlayerStatTable({ players, onOpen, onDraft, draftedIds, showDraftButton = false, getMatchup, positionRanks }: { players: NflPlayer[]; onOpen: (player: NflPlayer) => void; onDraft?: (player: NflPlayer) => void; draftedIds: Set<string>; showDraftButton?: boolean; getMatchup: (player: NflPlayer) => NflTeamMatchup | undefined; positionRanks: Map<string, { rank: number; total: number }> }) {
+  return <div className="player-list-wrap"><div className={`player-list-heading ${showDraftButton ? 'has-pick-column' : ''}`}><span>PLAYER</span><span>TEAM</span><span>POS</span><span>RANK</span><span>NEXT MATCHUP</span><span>GP</span><span>TKL · 0</span><span>SOLO · 1.25</span><span>AST · 0.75</span><span>SACK · 4</span><span>TFL · 1.5</span><span>QB HIT · 1.5</span><span>INT · 5</span><span>PD · 2.5</span><span>FF · 3</span><span>PTS/G</span><span>SEASON PTS</span>{showDraftButton && <span>PICK</span>}</div>
+    {players.map((player) => { const rank = positionRanks.get(player.id); return <div className={`player-list-row ${showDraftButton ? 'has-pick-column' : ''}`} key={player.id}><div className="player-cell"><PlayerPhoto player={player} /><span><PlayerButton player={player} onOpen={onOpen} /><small>{player.position} · {player.injuryStatus}</small></span></div><div className="team-cell"><TeamLogo team={player.team} /><span>{getNflTeam(player.team)?.abbreviation ?? player.team}</span></div><span className="player-pos-chip">{player.position}</span><strong className="player-rank-value">{rank ? `#${rank.rank}/${rank.total}` : '—'}</strong><PlayerMatchupCell player={player} matchup={getMatchup(player)} /><span>{player.stats.games || '—'}</span><span>{player.stats.tackles}</span><span>{player.stats.soloTackles}</span><span>{player.stats.assistedTackles}</span><span>{player.stats.sacks}</span><span>{player.stats.tacklesForLoss}</span><span>{player.stats.quarterbackHits}</span><span>{player.stats.interceptions}</span><span>{player.stats.passesDefended}</span><span>{player.stats.forcedFumbles}</span><span>{player.stats.games ? (points(player.stats) / player.stats.games).toFixed(1) : '—'}</span><strong className="points-value">{points(player.stats).toFixed(1)}</strong>{showDraftButton && <span>{draftedIds.has(player.id) ? <span className="picked-label">PICKED</span> : <button className="pick-button" onClick={() => onDraft?.(player)}>Draft</button>}</span>}</div> })}
   </div>
 }
 
 function StatPills({ player }: { player: NflPlayer }) {
-  return <div className="stat-pills"><span><b>{player.stats.tackles}</b> TKL</span><span><b>{player.stats.sacks}</b> SACK</span><span><b>{player.stats.interceptions}</b> INT</span><span><b>{player.stats.passesDefended}</b> PD</span><span><b>{points(player.stats).toFixed(1)}</b> PTS</span></div>
+  return <div className="stat-pills"><span><b>{player.stats.tackles}</b> TKL · 0</span><span><b>{player.stats.soloTackles}</b> SOLO · 1.25</span><span><b>{player.stats.assistedTackles}</b> AST · 0.75</span><span><b>{player.stats.sacks}</b> SACK · 4</span><span><b>{player.stats.interceptions}</b> INT · 5</span><span><b>{player.stats.passesDefended}</b> PD · 2.5</span><span><b>{points(player.stats).toFixed(1)}</b> IDP PTS</span></div>
 }
 
-function RosterEntryCard({ entry, teamId, onOpen, onMove, onRelease }: { entry: RosterEntry; teamId: string; onOpen: (player: NflPlayer) => void; onMove?: (entry: RosterEntry, slot: string | null) => void; onRelease?: (entry: RosterEntry) => void }) {
-  return <article className="roster-player-card"><PlayerPhoto player={entry.player} /><div className="roster-entry-main"><PlayerButton player={entry.player} onOpen={onOpen} /><span>{getNflTeam(entry.player.team)?.name ?? entry.player.team} · {entry.player.position}</span><StatPills player={entry.player} /></div>{teamId === 'you' && <div className="roster-entry-actions">{onMove && <label className="sr-only" htmlFor={`slot-${entry.player.id}`}>Roster slot for {entry.player.name}</label>}{onMove && <select id={`slot-${entry.player.id}`} value={entry.slot ?? ''} onChange={(event) => onMove(entry, event.target.value || null)}><option value="">Bench</option>{STARTER_SLOTS.filter((slot) => slot === 'FLEX' || (slot.startsWith('DL') && entry.player.group === 'DL') || (slot.startsWith('LB') && entry.player.group === 'LB') || (slot.startsWith('DB') && entry.player.group === 'DB')).map((slot) => <option key={slot} value={slot}>{slot}</option>)}</select>}{onRelease && <button className="subtle-button" onClick={() => onRelease(entry)}>Drop</button>}</div>}</article>
+function RosterEntryCard({ entry, teamId, onOpen, onMove, onRelease, matchup, matchupError, statsError, starterSlots = STARTER_SLOTS }: { entry: RosterEntry; teamId: string; onOpen: (player: NflPlayer) => void; onMove?: (entry: RosterEntry, slot: string | null) => void; onRelease?: (entry: RosterEntry) => void; matchup?: NflTeamMatchup; matchupError: string | null; statsError: string | null; starterSlots?: string[] }) {
+  const rating = matchup?.pointsAllowed[entry.player.group]
+  return <article className="roster-player-card"><PlayerPhoto player={entry.player} /><div className="roster-entry-main"><PlayerButton player={entry.player} onOpen={onOpen} /><span>{getNflTeam(entry.player.team)?.name ?? entry.player.team} · {entry.player.position}</span><StatPills player={entry.player} /><div className="roster-matchup-line">{matchup?.isBye ? <span className="bye-chip">W{matchup.week} BYE</span> : matchup?.opponent ? <><TeamLogo team={matchup.opponent} /> <span>W{matchup.week} {matchup.home ? 'vs' : '@'} {getNflTeam(matchup.opponent)?.abbreviation ?? matchup.opponent}</span>{rating?.rank && <strong>#{rating.rank}/{rating.rankedTeams} tough</strong>}{rating?.pointsAllowedPerGame !== null && rating ? <span>{rating.pointsAllowedPerGame.toFixed(1)} FPA/G · {rating.games} GP</span> : <span className="matchup-unavailable">{statsError ? 'FPA ranking unavailable' : 'FPA sample pending'}</span>}</> : <span className="matchup-unavailable">{matchupError ?? 'Upcoming matchup unavailable'}</span>}</div></div>{teamId === 'you' && <div className="roster-entry-actions">{onMove && <label className="sr-only" htmlFor={`slot-${entry.player.id}`}>Roster slot for {entry.player.name}</label>}{onMove && <select id={`slot-${entry.player.id}`} value={entry.slot ?? ''} onChange={(event) => onMove(entry, event.target.value || null)}><option value="">Bench</option>{starterSlots.filter((slot) => compatibleSlot(entry.player, slot)).map((slot) => <option key={slot} value={slot}>{slot}</option>)}</select>}{onRelease && <button className="subtle-button" onClick={() => onRelease(entry)}>Drop</button>}</div>}</article>
+}
+
+function NextWeekMatchups({ entries, week, getMatchup, matchupError, statsError, isLoading, onOpen }: { entries: RosterEntry[]; week: number | null; getMatchup: (player: NflPlayer) => NflTeamMatchup | undefined; matchupError: string | null; statsError: string | null; isLoading: boolean; onOpen: (player: NflPlayer) => void }) {
+  return <section className="panel next-week-panel"><div className="section-heading"><div><span className="eyebrow">UPCOMING NFL SLATE</span><h2>{week ? `Week ${week} matchups` : 'Matchups unavailable'}</h2></div><span className="data-pill">RANK 1 = TOUGHEST</span></div>{isLoading && <LoadingState label="Loading next-week NFL schedule and IDP rankings…" />}{!isLoading && matchupError && <p className="empty-copy">{matchupError}</p>}{!isLoading && statsError && <p className="matchup-data-warning">FPA rankings unavailable: {statsError}</p>}{!isLoading && !matchupError && !entries.length && <p className="empty-copy">Draft defenders to see their upcoming NFL opponents here.</p>}{!isLoading && !matchupError && entries.length > 0 && <div className="next-week-list">{entries.map((entry) => {
+    const player = entry.player
+    const matchup = getMatchup(player)
+    const rating = matchup?.pointsAllowed[player.group]
+    return <div className="next-week-row" key={player.id}><span className="next-week-slot">{entry.slot ?? 'BENCH'}</span><div className="next-week-player"><PlayerPhoto player={player} /><span><PlayerButton player={player} onOpen={onOpen} /><small>{player.position} · {getNflTeam(player.team)?.abbreviation ?? player.team}</small></span></div><div className="next-week-opponent">{matchup?.isBye ? <span className="bye-chip">BYE · WEEK {matchup.week}</span> : matchup?.opponent ? <><TeamLogo team={matchup.opponent} /><span>{matchup.home ? 'vs' : '@'} {getNflTeam(matchup.opponent)?.abbreviation ?? matchup.opponent}</span></> : <span className="matchup-unavailable">{matchupError ?? 'No schedule'}</span>}</div><div className="next-week-rating">{rating?.pointsAllowedPerGame !== null && rating ? <><strong>{rating.pointsAllowedPerGame.toFixed(1)} FPA/G</strong><span>#{rating.rank}/{rating.rankedTeams} toughest · {rating.games} GP</span></> : matchup?.isBye ? <span>Rest week</span> : <span>{statsError ? 'FPA ranking unavailable' : 'Rank unavailable'}</span>}</div></div>
+  })}</div>}<p className="matchup-source-note">Points allowed to opposing {entries.length ? 'DL, LB, and DB players by position group' : 'players'} · Completed NFL games only</p></section>
+}
+
+function FormationVisual({ formation, roster, onChange }: { formation: DefensiveFormation; roster: RosterEntry[]; onChange: (formation: DefensiveFormation) => void }) {
+  const slots = getStarterSlots(formation)
+  const rows = [
+    { title: 'DEFENSIVE BACKS', prefixes: ['CB', 'FS', 'SS', 'NICKEL', 'DIME', 'DB'] },
+    { title: 'LINEBACKERS', prefixes: ['LB', 'MLB', 'ILB', 'OLB'] },
+    { title: 'DEFENSIVE LINE', prefixes: ['DE', 'DT', 'NT', 'DL'] },
+  ]
+  return <section className="panel formation-panel">
+    <div className="section-heading"><div><span className="eyebrow">STARTING LINEUP</span><h2>Defensive formation</h2></div><label className="formation-select"><span className="sr-only">Choose defensive formation</span><select value={formation} onChange={(event) => onChange(event.target.value as DefensiveFormation)}><option value="3-4">3-4 base</option><option value="4-4">4-4 base</option><option value="4-3">4-3 base</option><option value="nickel">Nickel 4-2-5</option><option value="dime">Dime 4-1-6</option><option value="tampa-2">Tampa 2</option></select><ChevronDown size={14} /></label></div>
+    <div className={`formation-field formation-${formation}`} aria-label={`${formation} defensive lineup`}>
+      {rows.map(({ title, prefixes }) => <div className={`formation-line formation-line-${prefixes[0].toLowerCase()}`} key={title}><span className="formation-line-title">{title}</span><div className="formation-players">{slots.filter((slot) => prefixes.some((prefix) => slot.startsWith(prefix))).map((slot) => {
+        const entry = roster.find((item) => item.slot === slot)
+        return <div className={`formation-player ${entry ? 'formation-player-filled' : ''}`} key={slot} title={entry?.player.name ?? `${slot} empty`}>
+          {entry ? <PlayerPhoto player={entry.player} /> : <span className="formation-empty-photo"><UserRound size={19} aria-hidden="true" /></span>}
+          <strong>{entry ? entry.player.name.split(' ').slice(-1)[0] : 'Open'}</strong><small>{slot}</small>
+        </div>
+      })}</div></div>)}
+      <span className="formation-field-mark formation-field-mark-top" aria-hidden="true" />
+      <span className="formation-field-mark formation-field-mark-bottom" aria-hidden="true" />
+    </div>
+    <p className="formation-note">{slots.length} starters · {ROSTER_LIMIT - slots.length} bench spots · Select a player slot below to adjust assignments.</p>
+  </section>
+}
+
+function projectedPlayerPoints(player: NflPlayer | undefined) {
+  if (!player) return null
+  const recent = player.weeklyStats?.slice(0, 3) ?? []
+  if (recent.length) return recent.reduce((sum, week) => sum + points(week.stats), 0) / recent.length
+  return player.stats.games > 0 ? points(player.stats) / player.stats.games : null
+}
+
+function MatchupComparison({ yourTeam, opponent, formation, onOpen }: { yourTeam: MockTeam; opponent: MockTeam; formation: DefensiveFormation; onOpen: (player: NflPlayer) => void }) {
+  const slots = getStarterSlots(formation)
+  const yourRoster = new Map(yourTeam.roster.map((entry) => [entry.slot, entry]))
+  const opposingRoster = new Map(opponent.roster.map((entry) => [entry.slot, entry]))
+  const yourTotal = slots.reduce((sum, slot) => sum + (projectedPlayerPoints(yourRoster.get(slot)?.player) ?? 0), 0)
+  const opponentTotal = slots.reduce((sum, slot) => sum + (projectedPlayerPoints(opposingRoster.get(slot)?.player) ?? 0), 0)
+  const advantage = yourTotal - opponentTotal
+  return <section className="panel matchup-comparison-panel">
+    <div className="matchup-comparison-header"><div><span className="eyebrow">WEEKLY FANTASY MATCHUP</span><h2>Projected points</h2></div><div className="projected-score"><span>{yourTeam.name}</span><strong>{yourTotal ? yourTotal.toFixed(1) : '—'}</strong><small>EST. POINTS</small></div><span className="matchup-comparison-vs">VS</span><div className="projected-score projected-score-opponent"><span>{opponent.name}</span><strong>{opponentTotal ? opponentTotal.toFixed(1) : '—'}</strong><small>EST. POINTS</small></div></div>
+    <div className="comparison-list">{slots.map((slot) => {
+      const yourEntry = yourRoster.get(slot)
+      const opponentEntry = opposingRoster.get(slot)
+      const yourPoints = projectedPlayerPoints(yourEntry?.player)
+      const opponentPoints = projectedPlayerPoints(opponentEntry?.player)
+      const difference = yourPoints !== null && opponentPoints !== null ? yourPoints - opponentPoints : null
+      return <div className="comparison-row" key={slot}>
+        <div className="comparison-player">{yourEntry ? <button className="comparison-player-button" onClick={() => onOpen(yourEntry.player)}><PlayerPhoto player={yourEntry.player} large /><span><strong>{yourEntry.player.name}</strong><small>{yourEntry.player.position} · {yourEntry.player.team}</small></span><b>{yourPoints?.toFixed(1) ?? '—'}</b></button> : <span className="comparison-empty"><UserRound size={25} /><small>Open {slot}</small></span>}</div>
+        <div className={`advantage-pillar ${difference === null ? '' : difference >= 0 ? 'advantage-yours' : 'advantage-opponent'}`} aria-label={difference === null ? 'Projection unavailable' : `${difference >= 0 ? yourTeam.name : opponent.name} projected to lead by ${Math.abs(difference).toFixed(1)} points`}>
+          <span>{difference === null ? '—' : `${difference >= 0 ? '+' : '−'}${Math.abs(difference).toFixed(1)}`}</span><small>{slot}</small>
+        </div>
+        <div className="comparison-player comparison-player-right">{opponentEntry ? <button className="comparison-player-button" onClick={() => onOpen(opponentEntry.player)}><b>{opponentPoints?.toFixed(1) ?? '—'}</b><span><strong>{opponentEntry.player.name}</strong><small>{opponentEntry.player.position} · {opponentEntry.player.team}</small></span><PlayerPhoto player={opponentEntry.player} large /></button> : <span className="comparison-empty"><UserRound size={25} /><small>Open {slot}</small></span>}</div>
+      </div>
+    })}</div>
+    <p className="matchup-source-note">Estimates use each player’s last three available weekly IDP scores, or season points per game when weekly logs are unavailable. Missing samples are shown as —.</p>
+  </section>
 }
 
 function LoadingState({ label }: { label: string }) { return <div className="loading-card"><span className="loading-pulse" />{label}</div> }
 
-const DEFAULT_FANTASY_POINTS: Record<string, string> = {
-  'Solo Tackles': '1', 'Assisted Tackles': '0.5', 'Combined Tackles': '1.5', 'Sacks': '3', 'Interceptions': '4', 'Forced Fumbles': '2', 'Fumble Recoveries': '2', 'Passes Defended': '1', 'Safeties': '4', 'Defensive Touchdowns': '6', 'Tackles for Loss': '1', 'Quarterback Hits': '0.5',
+const SCORING_STATS = IDP_SCORING_RULES
+const DEFAULT_CATALOG_SCORING: Record<string, string> = {
+  'Solo Tackles': '1.25',
+  'Assisted Tackles': '0.75',
+  'Combined Tackles': '0',
+  'Special Teams Combined Tackles': '0',
+  'Tackles for Loss': '1.5',
+  'Tackles for Loss Yards': '0',
+  'Missed Tackles': '-0.5',
+  Sacks: '4',
+  'Sack Yards': '0',
+  'Quarterback Hits': '1.5',
+  'Quarterback Hurries': '1',
+  'Quarterback Knockdowns': '1.5',
+  'Batted Passes': '1.5',
+  Interceptions: '5',
+  'Interception Return Yards': '0.1',
+  'Defensive Return Touchdowns': '6',
+  'Passes Defended': '2.5',
+  'Defensive Targets': '0',
+  'Defensive Completions Allowed': '-0.25',
+  'Forced Fumbles': '3',
+  'Fumble Recoveries': '3',
+  'Interception Returns': '0.5',
+  Safeties: '5',
+  'Defensive Touchdowns': '6',
+  'Interception Return Touchdowns': '6',
+  'Special Teams Solo Tackles': '0.75',
+  'Special Teams Assisted Tackles': '0.5',
+  'Special Teams Blocked Kicks': '3',
+  'Special Teams Blocked Punts': '3',
+  'Special Teams Forced Fumbles': '3',
+  'Special Teams Fumble Recoveries': '2',
+  Blitzes: '0',
 }
 
-export default function FamousIdpApp() {
-  const [view, setView] = useState<View>('team')
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [scoringValues, setScoringValues] = useState<Record<string, string>>(() => Object.fromEntries(defensiveStatCatalog.map((stat) => [stat.id, DEFAULT_FANTASY_POINTS[stat.name] ?? '0'])))
+export default function FamousIdpApp({ user, demoMode = false }: { user: { id: string; name: string; email: string }; demoMode?: boolean }) {
+  const [view, setView] = useState<View>('league')
+  const [selectedLeagueId, setSelectedLeagueId] = useState<string | null>(null)
+  const [newLeagueName, setNewLeagueName] = useState('')
+  const [newTeamName, setNewTeamName] = useState('')
+  const [newTeamLimit, setNewTeamLimit] = useState('10')
+  const [joinToken, setJoinToken] = useState('')
+  const [joinTeamName, setJoinTeamName] = useState('')
+  const [inviteUrl, setInviteUrl] = useState('')
+  const [leagueBusy, setLeagueBusy] = useState(false)
+  const [teamTab, setTeamTab] = useState<'lineup' | 'matchup'>('lineup')
+  const [scoringDraft, setScoringDraft] = useState<{ leagueId: string; values: Record<string, string> } | null>(null)
   const [profile, setProfile] = useState<NflPlayer | null>(null)
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('All')
+  const [position, setPosition] = useState('All')
+  const [teamFilter, setTeamFilter] = useState('All')
+  const [sortBy, setSortBy] = useState<PlayerSort>('pointsPerGame')
   const [playerLimit, setPlayerLimit] = useState(60)
   const [draftLimit, setDraftLimit] = useState(24)
   const [message, setMessage] = useState('')
-  const { data: league, error: leagueError, isLoading: leagueLoading } = useSWR<LeagueSnapshot>('/api/mock-league', fetchJson, { refreshInterval: 10000, revalidateOnFocus: true })
+  const [previewScoringValues, setPreviewScoringValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(defensiveStatCatalog.map((stat) => [stat.id, DEFAULT_CATALOG_SCORING[stat.name] ?? '0'])),
+  )
+  const [localLeague, setLocalLeague] = useState<LeagueSnapshot>(() => ({ ...createInitialLeague(), revision: 1 }))
+  const localLeagueRef = useRef(localLeague)
+  const { data: directory, error: directoryError, isLoading: directoryLoading } = useSWR<LeagueDirectoryResponse>(demoMode ? null : '/api/leagues', fetchJson, { refreshInterval: 15000, revalidateOnFocus: true })
+  const activeLeagueId = selectedLeagueId ?? directory?.leagues[0]?.leagueId ?? null
+  const { data: managedLeague, error: managedLeagueError, isLoading: managedLeagueLoading } = useSWR<ManagedLeagueDetails>(activeLeagueId ? `/api/leagues/${activeLeagueId}` : null, fetchJson, { refreshInterval: 3000, revalidateOnFocus: true })
+  const scoringValues = scoringDraft && scoringDraft.leagueId === managedLeague?.league.id
+    ? scoringDraft.values
+    : Object.fromEntries(SCORING_STATS.map(({ key, points }) => [
+      key,
+      String(managedLeague?.league.scoring[key] ?? points),
+    ]))
+  const { data: remoteLeague, error: leagueError, isLoading: leagueLoading } = useSWR<LeagueSnapshot>(null, fetchJson, { refreshInterval: 10000, revalidateOnFocus: true })
+  const league = demoMode ? localLeague : remoteLeague
   const { data: playerData, error: playerError, isLoading: playersLoading } = useSWR<PlayerResponse>('/api/players', fetchJson, { revalidateOnFocus: false, dedupingInterval: 300000 })
   const roster = league?.teams.find((team) => team.id === 'you')?.roster ?? []
   const opponentRoster = league?.teams.find((team) => team.id === 'opponent')?.roster ?? []
   const players = playerData?.players ?? []
-  const draftedIds = useMemo(() => new Set(league?.picks.map((pick) => pick.player.id) ?? []), [league?.picks])
+  const activeManagedMember = managedLeague?.members.find((member) => member.id === managedLeague.currentMemberId)
+  const currentPairing = managedLeague?.matchups.find((matchup) => matchup.homeMemberId === managedLeague.currentMemberId || matchup.awayMemberId === managedLeague.currentMemberId)
+  const currentOpponentId = currentPairing
+    ? currentPairing.homeMemberId === managedLeague?.currentMemberId ? currentPairing.awayMemberId : currentPairing.homeMemberId
+    : managedLeague?.members.find((member) => member.id !== managedLeague.currentMemberId)?.id
+  const activeManagedOpponent = managedLeague?.members.find((member) => member.id === currentOpponentId)
+  const playersById = useMemo(() => new Map(players.map((player) => [player.id, player])), [players])
+  const openProfile = (player: NflPlayer) => setProfile(playersById.get(player.id) ?? player)
+  const freshPlayer = (player: NflPlayer) => playersById.get(player.id) ?? player
+  const managedRoster: RosterEntry[] = activeManagedMember?.roster.map((entry) => ({ player: freshPlayer(entry.player), slot: entry.slot })) ?? []
+  const managedOpponentRoster: RosterEntry[] = activeManagedOpponent?.roster.map((entry) => ({ player: freshPlayer(entry.player), slot: entry.slot })) ?? []
+  const playerMatchupError = playerError ? 'Player and matchup data could not be loaded.' : playerData?.matchupError ?? null
+  const currentProfile = profile ? playersById.get(profile.id) ?? profile : null
+  const draftedIds = useMemo(() => {
+    if (managedLeague) return new Set(managedLeague.members.flatMap((member) => member.picks.map((pick) => pick.player.id)))
+    return new Set(league?.picks.map((pick) => pick.player.id) ?? [])
+  }, [league?.picks, managedLeague])
   const availablePlayers = useMemo(() => players.filter((player) => !draftedIds.has(player.id)), [players, draftedIds])
-  const filteredPlayers = useMemo(() => players.filter((player) => {
+  const positionRanks = useMemo(() => {
+    const ranks = new Map<string, { rank: number; total: number }>()
+    const positions = [...new Set(players.map((player) => player.position))].sort()
+    for (const playerPosition of positions) {
+      const rankedPlayers = sortPlayers(players.filter((player) => player.position === playerPosition && player.stats.games > 0), 'points')
+      rankedPlayers.forEach((player, index) => ranks.set(player.id, { rank: index + 1, total: rankedPlayers.length }))
+    }
+    return ranks
+  }, [players])
+  const matchupForPlayer = (player: NflPlayer) => getPlayerMatchup(player, playerData?.matchups)
+  const filteredPlayers = useMemo(() => sortPlayers(players.filter((player) => {
     const matchesText = `${player.name} ${player.team} ${player.position}`.toLowerCase().includes(query.toLowerCase())
-    return matchesText && (group === 'All' || player.group === group)
-  }).sort((a, b) => points(b.stats) - points(a.stats)), [players, query, group])
-  const draftPlayers = useMemo(() => availablePlayers.filter((player) => {
+    return matchesText &&
+      (group === 'All' || player.group === group) &&
+      (position === 'All' || player.position === position) &&
+      (teamFilter === 'All' || player.team === teamFilter)
+  }), sortBy, playerData?.matchups, positionRanks), [players, query, group, position, teamFilter, sortBy, playerData?.matchups, positionRanks])
+  const draftPlayers = useMemo(() => sortPlayers(availablePlayers.filter((player) => {
     const matchesText = `${player.name} ${player.team} ${player.position}`.toLowerCase().includes(query.toLowerCase())
-    return matchesText && (group === 'All' || player.group === group)
-  }).sort((a, b) => points(b.stats) - points(a.stats)), [availablePlayers, query, group])
+    return matchesText &&
+      (group === 'All' || player.group === group) &&
+      (position === 'All' || player.position === position) &&
+      (teamFilter === 'All' || player.team === teamFilter)
+  }), sortBy, playerData?.matchups, positionRanks), [availablePlayers, query, group, position, teamFilter, sortBy, playerData?.matchups, positionRanks])
 
   async function runAction(action: LeagueAction) {
     setMessage('')
+    if (demoMode) {
+      const current = localLeagueRef.current
+      const updated = { ...applyLeagueAction(current, action), revision: current.revision + 1 }
+      localLeagueRef.current = updated
+      setLocalLeague(updated)
+      return updated
+    }
     const response = await fetch('/api/mock-league', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action) })
     const result = await response.json()
     if (!response.ok) throw new Error(result.error ?? 'League update failed.')
@@ -144,24 +433,243 @@ export default function FamousIdpApp() {
     try { await runAction(action) } catch (error) { setMessage(error instanceof Error ? error.message : 'League update failed.') }
   }
 
+  async function managedRequest(url: string, method: 'POST' | 'PATCH', body: Record<string, unknown>) {
+    setMessage('')
+    const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error ?? 'League update failed.')
+    if (activeLeagueId) await mutate(`/api/leagues/${activeLeagueId}`)
+    await mutate('/api/leagues')
+    return result
+  }
+
+  async function managedAction(url: string, method: 'POST' | 'PATCH', body: Record<string, unknown>) {
+    try {
+      return await managedRequest(url, method, body)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'League update failed.')
+      return null
+    }
+  }
+
+  async function createManagedLeague(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setMessage('')
+    setLeagueBusy(true)
+    try {
+      const response = await fetch('/api/leagues', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newLeagueName, teamName: newTeamName, teamLimit: Number(newTeamLimit) }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Could not create league.')
+      setSelectedLeagueId(result.league.id)
+      setNewLeagueName('')
+      setNewTeamName('')
+      await mutate('/api/leagues')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not create league.')
+    } finally {
+      setLeagueBusy(false)
+    }
+  }
+
+  async function joinManagedLeague(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setMessage('')
+    setLeagueBusy(true)
+    try {
+      let token = joinToken.trim()
+      if (token.includes('/')) token = new URL(token).searchParams.get('token') ?? ''
+      const response = await fetch('/api/leagues/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, teamName: joinTeamName }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Could not join league.')
+      setSelectedLeagueId(result.member.leagueId)
+      setJoinToken('')
+      setJoinTeamName('')
+      await mutate('/api/leagues')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not join league.')
+    } finally {
+      setLeagueBusy(false)
+    }
+  }
+
+  async function createInvite() {
+    if (!activeLeagueId) return
+    setMessage('')
+    setInviteUrl('')
+    try {
+      const response = await fetch(`/api/leagues/${activeLeagueId}/invites`, { method: 'POST' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Could not create an invite.')
+      setInviteUrl(result.inviteUrl)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not create an invite.')
+    }
+  }
+
+  async function finalizeManagedResults() {
+    if (!activeLeagueId) return
+    setMessage('')
+    try {
+      const response = await fetch(`/api/leagues/${activeLeagueId}/results`, { method: 'POST' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error ?? 'Could not finalize weekly results.')
+      await mutate(`/api/leagues/${activeLeagueId}`)
+      await mutate('/api/leagues')
+      setMessage(`Week ${result.week} results finalized.`)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not finalize weekly results.')
+    }
+  }
+
+  async function saveManagedScoring() {
+    if (!managedLeague) return
+    try {
+      await managedRequest(`/api/leagues/${managedLeague.league.id}`, 'PATCH', {
+        scoring: Object.fromEntries(SCORING_STATS.map(({ key }) => [key, Number(scoringValues[key])])),
+      })
+      setMessage('League scoring settings saved.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not save league scoring settings.')
+    }
+  }
+
+  async function copyInvite() {
+    try {
+      await navigator.clipboard.writeText(inviteUrl)
+      setMessage('Invite link copied.')
+    } catch (error) {
+      setMessage(error instanceof Error ? `Could not copy invite link: ${error.message}` : 'Could not copy invite link.')
+    }
+  }
+
   const currentTurn = league ? getNextPickTeam(league) : 'you'
   const teamById = (id: string) => league?.teams.find((team) => team.id === id)
-  const nextDraftLabel = league ? new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(league.nextDraftAt)) : 'Wednesday'
+  const nextDraftDate = managedLeague?.league.nextDraftAt ?? league?.nextDraftAt
+  const nextDraftLabel = nextDraftDate ? new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(nextDraftDate)) : 'Wednesday'
 
   function headerContent() {
-    const title: Record<View, string> = { team: 'My Team', draft: 'Draft Room', players: 'Defenders', league: 'Mock League', teams: 'NFL Teams', 'lm-tools': 'LM Tools' }
-    const subtitle: Record<View, string> = { team: 'Set and manage this week’s defensive roster.', draft: 'A fresh snake draft every Wednesday.', players: 'Browse the full defensive player pool and season stats.', league: 'Two managers. One weekly IDP league.', teams: 'All 32 NFL teams, with consistent official marks.', 'lm-tools': 'Set fantasy points for each stat.' }
-    return <header className="main-header"><div><div className="eyebrow">FAMOUS · 2026 IDP SEASON</div><h1>{title[view]}</h1><p>{subtitle[view]}</p></div><div className="week-badge"><CalendarDays size={15} /><span>WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div></header>
+    const title: Record<View, string> = { team: 'My Team', draft: 'Draft Room', players: 'Defenders', league: 'My Leagues', teams: 'NFL Teams', 'lm-tools': 'LM Tools' }
+    const subtitle: Record<View, string> = { team: 'Set and manage your weekly defensive roster.', draft: 'Make your pick in the shared league snake draft.', players: 'Evaluate defensive players with relevant season and matchup stats.', league: 'Create a league, invite managers, and follow the season.', teams: 'All 32 NFL teams, with consistent official marks.', 'lm-tools': 'Set fantasy points for each stat.' }
+    return <header className="main-header"><div><div className="eyebrow">FAMOUS · {managedLeague?.league.season ?? league?.season ?? new Date().getFullYear()} IDP SEASON</div><h1>{title[view]}</h1><p>{subtitle[view]}</p></div><div className="week-badge"><CalendarDays size={15} /><span>WEEK {String(managedLeague?.league.currentWeek ?? league?.week ?? 1).padStart(2, '0')}</span></div></header>
+  }
+
+  function managedRosterRows(member: ManagedMember): RosterEntry[] {
+    return member.roster.map((entry) => ({ player: freshPlayer(entry.player), slot: entry.slot }))
+  }
+
+  function managedPickRows() {
+    return managedLeague?.members.flatMap((member) => member.picks.map((pick) => ({ ...pick, teamName: member.teamName }))).sort((a, b) => a.number - b.number) ?? []
+  }
+
+  function renderManagedTeam() {
+    if (!managedLeague || !activeManagedMember) return <LoadingState label="Loading your league roster…" />
+    const formation = managedLeague.formation
+    const starterSlots = getStarterSlots(formation)
+    const activeRoster = managedRoster
+    const bench = activeRoster.filter((entry) => !entry.slot)
+    const yourTeam: MockTeam = { id: 'you', name: activeManagedMember.teamName, manager: activeManagedMember.displayName, roster: activeRoster, points: 0 }
+    const opponentTeam: MockTeam | null = activeManagedOpponent ? { id: 'opponent', name: activeManagedOpponent.teamName, manager: activeManagedOpponent.displayName, roster: managedOpponentRoster, points: 0 } : null
+    const action = (body: Record<string, unknown>) => managedAction(`/api/leagues/${managedLeague.league.id}/draft`, 'POST', body)
+    return <div className="screen-stack">
+      <section className="panel team-summary-panel"><div className="team-summary-top"><div className="team-mark"><Shield size={21} /></div><div><span className="eyebrow">{managedLeague.league.name}</span><h2>{activeManagedMember.teamName}</h2><p>Fantasy week {managedLeague.league.currentWeek} · {activeRoster.length} / {managedLeague.league.rosterLimit} rostered</p></div><button className="button-primary" onClick={() => setView('draft')}>{managedLeague.league.draftStatus === 'active' ? 'Open draft' : managedLeague.league.draftStatus === 'complete' ? 'Week complete' : 'Draft room'}<ArrowRight size={15} /></button></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{activeRoster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Weekly record</span><strong>{activeManagedMember.wins}-{activeManagedMember.losses}-{activeManagedMember.ties}</strong></div></div></section>
+      {managedLeague.league.draftStatus === 'scheduled' && <div className="notice-banner"><Clock3 size={18} /><span><strong>Next weekly draft</strong><small>{nextDraftLabel} · Weekly redraft · {managedLeague.league.teamLimit} manager limit</small></span><button onClick={() => setView('draft')}>Draft room <ArrowRight size={14} /></button></div>}
+      <ScoringRulesPanel compact />
+      <FormationVisual formation={formation} roster={activeRoster} onChange={(nextFormation) => managedAction(`/api/leagues/${managedLeague.league.id}`, 'PATCH', { formation: nextFormation })} />
+      <div className="team-view-tabs" role="tablist" aria-label="Team views"><button type="button" role="tab" aria-selected={teamTab === 'lineup'} className={teamTab === 'lineup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('lineup')}>Lineup</button><button type="button" role="tab" aria-selected={teamTab === 'matchup'} className={teamTab === 'matchup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('matchup')}>Matchup</button></div>
+      {teamTab === 'matchup' ? opponentTeam ? <MatchupComparison yourTeam={yourTeam} opponent={opponentTeam} formation={formation} onOpen={openProfile} /> : <section className="panel matchup-comparison-panel"><p className="empty-copy">Invite another manager and start the weekly draft to see your head-to-head player comparison.</p></section> : <>
+        <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">STARTING LINEUP</span><h2>Defensive depth chart</h2></div><span className="data-pill">{starterSlots.length} STARTERS</span></div><div className="roster-grid">{starterSlots.map((slot) => { const entry = activeRoster.find((item) => item.slot === slot); return <div className={`roster-slot ${entry ? 'roster-slot-filled' : ''}`} key={slot}><span className="slot-label">{slot}</span>{entry ? <RosterEntryCard entry={entry} teamId="you" starterSlots={starterSlots} onOpen={openProfile} onMove={(item, nextSlot) => action({ type: 'move', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => action({ type: 'release', playerId: item.player.id })} matchup={matchupForPlayer(entry.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> : <div className="empty-roster-slot"><span>+</span>        <small>{slot.startsWith('DE') || slot.startsWith('DT') || slot === 'NT' ? 'Defensive line' : slot.includes('LB') || slot === 'MLB' ? 'Linebacker' : 'Defensive back'} · {slot}</small></div>}</div> })}</div></section>
+        <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">BENCH</span><h2>Reserve defenders</h2></div><span className="data-pill">{bench.length} / {managedLeague.league.rosterLimit - starterSlots.length}</span></div><div className="reserve-list">{Array.from({ length: managedLeague.league.rosterLimit - starterSlots.length }, (_, index) => {
+          const entry = bench[index]
+          const slot = `BENCH${index + 1}`
+          return <div className="bench-slot" key={slot}><span className="slot-label">{slot}</span>{entry ? <RosterEntryCard entry={entry} teamId="you" starterSlots={starterSlots} onOpen={openProfile} onMove={(item, nextSlot) => action({ type: 'move', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => action({ type: 'release', playerId: item.player.id })} matchup={matchupForPlayer(entry.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> : <div className="empty-bench-slot"><span>+</span><strong>Bench spot open</strong></div>}</div>
+        })}</div></section>
+      </>}
+    </div>
+  }
+
+  function renderManagedDraft() {
+    if (!managedLeague) return <LoadingState label="Loading your league draft…" />
+    const members = managedLeague.members
+    const pickRows = managedPickRows()
+    const pickCount = pickRows.length
+    const round = Math.floor(pickCount / members.length)
+    const pickInRound = pickCount % members.length
+    const onClockIndex = round % 2 === 0 ? pickInRound : members.length - pickInRound - 1
+    const onClock = members[onClockIndex]
+    const canPick = managedLeague.league.draftStatus === 'active' && onClock?.id === managedLeague.currentMemberId
+    const available = draftPlayers.filter((player) => !draftedIds.has(player.id))
+    const totalPicks = managedLeague.league.rosterLimit * members.length
+    const currentWeekMatchups = managedLeague.matchups.filter((matchup) => matchup.week === managedLeague.league.currentWeek)
+    const resultsFinalized = currentWeekMatchups.length > 0 && currentWeekMatchups.every((matchup) => matchup.isFinal)
+    const currentNflWeekComplete = Boolean(playerData?.statsThroughWeek !== null && playerData?.statsThroughWeek !== undefined &&
+      playerData.statsThroughWeek >= managedLeague.league.currentWeek &&
+      (playerData.matchups.week === null || playerData.matchups.week > managedLeague.league.currentWeek))
+    const start = () => managedAction(`/api/leagues/${managedLeague.league.id}/draft`, 'POST', { type: 'start' })
+    const advance = () => managedAction(`/api/leagues/${managedLeague.league.id}/draft`, 'POST', { type: 'advance' })
+    const makePick = (player: NflPlayer) => managedAction(`/api/leagues/${managedLeague.league.id}/draft`, 'POST', { type: 'pick', playerId: player.id })
+    return <div className="screen-stack">
+      <section className="panel draft-hero"><div className="draft-hero-copy"><span className="eyebrow">WEEK {String(managedLeague.league.currentWeek).padStart(2, '0')} · {members.length}-MANAGER SNAKE DRAFT</span><h2>{managedLeague.league.draftStatus === 'complete' ? 'This week’s draft is complete.' : managedLeague.league.draftStatus === 'active' ? canPick ? 'You’re on the clock.' : `${onClock?.teamName ?? 'Manager'} is picking…` : 'Fresh defensive rosters every week.'}</h2><p>{managedLeague.league.draftStatus === 'complete' ? resultsFinalized ? 'Weekly matchup results are final.' : 'Finalize this week’s results after NFL games are complete before advancing.' : `Up to ${managedLeague.league.rosterLimit} picks per manager · scheduled ${nextDraftLabel}`}</p>{managedLeague.league.draftStatus === 'scheduled' && managedLeague.currentMemberRole === 'commissioner' && <button className="button-primary" onClick={() => start()}>Start week {managedLeague.league.currentWeek} draft <ArrowRight size={15} /></button>}{managedLeague.league.draftStatus === 'complete' && managedLeague.currentMemberRole === 'commissioner' && !resultsFinalized && currentNflWeekComplete && <button className="button-primary" onClick={finalizeManagedResults}>Finalize week {managedLeague.league.currentWeek} results</button>}{managedLeague.league.draftStatus === 'complete' && resultsFinalized && managedLeague.currentMemberRole === 'commissioner' && managedLeague.league.currentWeek < 18 && <button className="button-primary" onClick={() => advance()}>Advance to next week <ArrowRight size={15} /></button>}</div><img className="draft-hero-mascot" src="/famous-pirate.png" alt="" /><div className="draft-progress-ring"><strong>{pickCount}<small> / {totalPicks}</small></strong><span>PICKS MADE</span></div></section>
+      <div className="draft-team-strip">{members.map((member, index) => <article className={`panel draft-team-card ${onClock?.id === member.id && managedLeague.league.draftStatus === 'active' ? 'turn-active' : ''}`} key={member.id}><span className="team-label">{member.displayName}{member.role === 'commissioner' ? ' · COMMISSIONER' : ''}</span><strong>{member.teamName}</strong><span>{member.roster.length} / {managedLeague.league.rosterLimit} defenders · {member.picks.length} picks{index === onClockIndex && managedLeague.league.draftStatus === 'active' ? ' · ON CLOCK' : ''}</span></article>)}</div>
+      {message && <div className="inline-alert" role="alert">{message}</div>}
+      <ScoringRulesPanel compact />
+      {managedLeague.league.draftStatus === 'active' && <section className="panel draft-picks-panel"><div className="section-heading"><div><span className="eyebrow">DRAFT BOARD</span><h2>{canPick ? 'Available defenders' : `${onClock?.teamName ?? 'Manager'} has the pick`}</h2></div><span className="data-pill">ROUND {Math.min(managedLeague.league.rosterLimit, round + 1)} · PICK {pickCount + 1}</span></div>{canPick ? <><div className="player-filters draft-search-filter"><label className="search-field"><Search size={17} /><span className="sr-only">Search draft players</span><input value={query} onChange={(event) => { setQuery(event.target.value); setDraftLimit(24) }} placeholder="Search the draft pool" /></label><label className="filter-select"><span className="sr-only">Filter draft positions</span><select value={group} onChange={(event) => { setGroup(event.target.value); setDraftLimit(24) }}><option>All</option><option>DL</option><option>LB</option><option>DB</option></select><ChevronDown size={14} /></label><PlayerSortSelect value={sortBy} onChange={setSortBy} /></div>{available.length ? <PlayerStatTable players={available.slice(0, draftLimit)} onOpen={openProfile} onDraft={makePick} draftedIds={draftedIds} showDraftButton getMatchup={matchupForPlayer} positionRanks={positionRanks} /> : <p className="empty-copy">No available defenders match this search.</p>}</> : <p className="empty-copy">Waiting for the manager on the clock to make a pick. This board refreshes automatically.</p>}</section>}
+      <section className="panel pick-history-panel"><div className="section-heading"><div><span className="eyebrow">PICK HISTORY</span><h2>Draft so far</h2></div><span className="data-pill">{pickCount} PICKS</span></div>{pickRows.length ? <div className="pick-history-list">{pickRows.slice().reverse().map((pick) => <button key={pick.number} className="pick-history-row" onClick={() => openProfile(freshPlayer(pick.player))}><span className="pick-number">{pick.round}.{String(pick.number).padStart(2, '0')}</span><PlayerPhoto player={freshPlayer(pick.player)} /><span className="pick-name"><strong>{freshPlayer(pick.player).name}</strong><small>{freshPlayer(pick.player).position} · {freshPlayer(pick.player).team}</small></span><span className="pick-team-name">{members.find((member) => member.id === pick.memberId)?.teamName}</span><ArrowRight size={14} /></button>)}</div> : <p className="empty-copy">Start the draft after inviting your managers to see selections here.</p>}</section>
+    </div>
+  }
+
+  function renderLeagueManager() {
+    const selected = managedLeague
+    const standings = selected?.members.slice().sort((a, b) => b.wins - a.wins || b.pointsFor - a.pointsFor || a.teamName.localeCompare(b.teamName)) ?? []
+    const currentWeekMatchups = selected?.matchups.filter((matchup) => matchup.week === selected.league.currentWeek) ?? []
+    const currentNflWeekComplete = Boolean(selected && playerData?.statsThroughWeek !== null && playerData?.statsThroughWeek !== undefined && playerData.statsThroughWeek >= selected.league.currentWeek && (playerData.matchups.week === null || playerData.matchups.week > selected.league.currentWeek))
+    return <div className="screen-stack">
+      <section className="panel league-creation-panel"><div className="section-heading"><div><span className="eyebrow">GET YOUR LEAGUE STARTED</span><h2>Create a league or join with an invite</h2></div></div><div className="league-entry-forms"><form onSubmit={createManagedLeague}><h3>Create a league</h3><label>League name<input required maxLength={80} value={newLeagueName} onChange={(event) => setNewLeagueName(event.target.value)} placeholder="Sunday IDP League" /></label><label>Your team name<input required maxLength={60} value={newTeamName} onChange={(event) => setNewTeamName(event.target.value)} placeholder="Gridiron Guardians" /></label><label>Managers<select value={newTeamLimit} onChange={(event) => setNewTeamLimit(event.target.value)}><option value="4">4 teams</option><option value="6">6 teams</option><option value="8">8 teams</option><option value="10">10 teams</option><option value="12">12 teams</option><option value="14">14 teams</option><option value="16">16 teams</option></select></label><button className="button-primary" disabled={leagueBusy}>Create league</button></form><form onSubmit={joinManagedLeague}><h3>Join a league</h3><label>Invite link or token<input required value={joinToken} onChange={(event) => setJoinToken(event.target.value)} placeholder="Paste your shareable invite link" /></label><label>Your team name<input required maxLength={60} value={joinTeamName} onChange={(event) => setJoinTeamName(event.target.value)} placeholder="Sunday Storm" /></label><button className="button-primary" disabled={leagueBusy}>Join league</button></form></div></section>
+      {message && <div className="inline-alert" role="alert">{message}</div>}
+      {directoryError && <div className="inline-alert" role="alert">{directoryError.message}</div>}
+      <section className="panel league-overview"><div className="section-heading"><div><span className="eyebrow">YOUR LEAGUES</span><h2>{directory?.leagues.length ?? 0} joined</h2></div>{directoryLoading && <span className="data-pill">SYNCING</span>}</div>{directory?.leagues.length ? <div className="managed-league-list">{directory.leagues.map((item) => <button type="button" className={`managed-league-option ${activeLeagueId === item.leagueId ? 'managed-league-option-active' : ''}`} key={item.leagueId} onClick={() => { setSelectedLeagueId(item.leagueId); setInviteUrl('') }}><span><strong>{item.name}</strong><small>{item.teamName} · {item.role}</small></span><span>WEEK {item.currentWeek} · {item.draftStatus}</span><span>{item.teamLimit} teams</span></button>)}</div> : !directoryLoading && !directoryError ? <p className="empty-copy">You haven’t joined a league yet. Create one or use an invite link to get started.</p> : null}</section>
+      {selected && <section className="panel league-overview">
+        <div className="league-overview-top"><div><span className="eyebrow">{selected.league.season} · WEEK {selected.league.currentWeek}</span><h2>{selected.league.name}</h2><p>{selected.members.length} / {selected.league.teamLimit} managers · weekly redraft · {selected.league.draftStatus}</p></div>{selected.currentMemberRole === 'commissioner' && <button className="button-primary" onClick={createInvite}><Users size={15} /> Create invite</button>}</div>
+        {inviteUrl && <div className="invite-link-panel"><input readOnly value={inviteUrl} aria-label="Shareable invite link" /><button className="subtle-button" onClick={copyInvite}>Copy link</button><small>Expires in 7 days. The link can be used until the league fills.</small></div>}
+        <div className="league-rule-strip"><span><Users size={15} /> {selected.members.length} managers</span><span><ClipboardList size={15} /> {selected.league.rosterLimit} weekly picks</span><span><CalendarDays size={15} /> Wednesday redraft</span><span><Shield size={15} /> {selected.formation} lineup</span></div>
+        <div className="managed-league-grid"><section><div className="section-heading"><div><span className="eyebrow">STANDINGS</span><h2>Season records</h2></div></div><div className="standings-table"><div className="standings-header"><span>TEAM</span><span>W-L-T</span><span>PF</span><span>PA</span></div>{standings.map((member, index) => <div className="standings-row" key={member.id}><strong><small>{index + 1}</small>{member.teamName}</strong><span>{member.wins}-{member.losses}-{member.ties}</span><span>{member.pointsFor.toFixed(1)}</span><span>{member.pointsAgainst.toFixed(1)}</span></div>)}</div></section>
+          <section><div className="section-heading"><div><span className="eyebrow">SEASON</span><h2>Matchup schedule</h2></div>{selected.currentMemberRole === 'commissioner' && selected.league.draftStatus === 'complete' && currentWeekMatchups.length > 0 && currentWeekMatchups.some((matchup) => !matchup.isFinal) && currentNflWeekComplete && <button className="text-action" onClick={finalizeManagedResults}>Finalize week {selected.league.currentWeek}</button>}</div>{selected.matchups.length ? <div className="league-schedule-list">{selected.matchups.map((matchup) => { const home = selected.members.find((member) => member.id === matchup.homeMemberId); const away = selected.members.find((member) => member.id === matchup.awayMemberId); return <div className="league-schedule-row" key={matchup.id}><small>W{matchup.week}</small><span>{home?.teamName ?? 'Team'}</span><strong>{matchup.isFinal ? `${matchup.homePoints.toFixed(1)} — ${matchup.awayPoints.toFixed(1)}` : 'vs'}</strong><span>{away?.teamName ?? 'Team'}</span></div> })}</div> : <p className="empty-copy">Weekly matchups are generated when the commissioner starts the draft.</p>}</section></div>
+        <section className="managed-rosters"><div className="section-heading"><div><span className="eyebrow">MANAGERS</span><h2>League teams</h2></div></div>{selected.members.map((member) => <div className="managed-member-row" key={member.id}><span><strong>{member.teamName}</strong><small>{member.displayName}{member.role === 'commissioner' ? ' · Commissioner' : ''}</small></span><span>{member.roster.length} rostered</span><span>{member.wins}-{member.losses}-{member.ties}</span></div>)}</section>
+      </section>}
+      {managedLeagueError && <div className="inline-alert" role="alert">{managedLeagueError.message}</div>}
+      {managedLeagueLoading && activeLeagueId && <LoadingState label="Loading league details…" />}
+    </div>
   }
 
   function renderTeam() {
     if (!league) return <LoadingState label="Loading your roster…" />
-    const starterEntries = STARTER_SLOTS.map((slot) => ({ slot, entry: roster.find((item) => item.slot === slot) }))
+    const formation = league.formation ?? DEFAULT_FORMATION
+    const starterSlots = getStarterSlots(formation)
+    const starterEntries = starterSlots.map((slot) => ({ slot, entry: roster.find((item) => item.slot === slot) }))
     const bench = roster.filter((entry) => !entry.slot)
-    return <div className="screen-stack"><section className="panel team-summary-panel"><div className="team-summary-top"><div className="team-mark"><Shield size={21} /></div><div><span className="eyebrow">YOUR MOCK FRANCHISE</span><h2>Gridiron Guardians</h2><p>Week {league.week} · {roster.length} / {ROSTER_LIMIT} rostered</p></div><button className="button-primary" onClick={() => setView('draft')}>{league.draftStatus === 'active' ? 'Continue draft' : league.draftStatus === 'complete' ? 'Draft complete' : 'Open draft'}<ArrowRight size={15} /></button></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(roster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{roster.filter((entry) => entry.slot).length} / {STARTER_SLOTS.length}</strong></div><div><span>Draft picks</span><strong>{league.picks.filter((pick) => pick.teamId === 'you').length} / {ROSTER_LIMIT}</strong></div></div></section>
+    const refreshedEntry = (entry: RosterEntry): RosterEntry => ({ ...entry, player: freshPlayer(entry.player) })
+    const activeRoster = roster.map(refreshedEntry)
+    const activeOpponentRoster = opponentRoster.map(refreshedEntry)
+    return <div className="screen-stack"><section className="panel team-summary-panel"><div className="team-summary-top"><div className="team-mark"><Shield size={21} /></div><div><span className="eyebrow">YOUR MOCK FRANCHISE</span><h2>Gridiron Guardians</h2><p>Fantasy week {league.week} · {roster.length} / {ROSTER_LIMIT} rostered</p></div><button className="button-primary" onClick={() => setView('draft')}>{league.draftStatus === 'active' ? 'Continue draft' : league.draftStatus === 'complete' ? 'Draft complete' : 'Open draft'}<ArrowRight size={15} /></button></div><div className="matchup-scoreboard"><div><span className="eyebrow">FANTASY LEAGUE MATCHUP</span><strong>{teamById('you')?.name ?? 'Gridiron Guardians'}</strong></div><strong className="matchup-score">{teamScore(activeRoster).toFixed(1)}</strong><span className="matchup-versus">VS</span><strong className="matchup-score">{teamScore(activeOpponentRoster).toFixed(1)}</strong><div><strong>{teamById('opponent')?.name ?? 'Sunday Storm'}</strong><span className="matchup-manager">{teamById('opponent')?.manager ?? 'Opponent'}</span></div></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{roster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Draft picks</span><strong>{league.picks.filter((pick) => pick.teamId === 'you').length} / {ROSTER_LIMIT}</strong></div></div></section>
       {league.draftStatus === 'scheduled' && <div className="notice-banner"><Clock3 size={18} /><span><strong>Next weekly draft</strong><small>{nextDraftLabel} · New player pool every week</small></span><button onClick={() => setView('draft')}>Draft room <ArrowRight size={14} /></button></div>}
-      <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">STARTING LINEUP</span><h2>Defensive depth chart</h2></div><span className="data-pill">9 STARTERS</span></div><div className="roster-grid">{starterEntries.map(({ slot, entry }) => <div className={`roster-slot ${entry ? 'roster-slot-filled' : ''}`} key={slot}><span className="slot-label">{slot}</span>{entry ? <RosterEntryCard entry={entry} teamId="you" onOpen={setProfile} onMove={(item, nextSlot) => safely({ type: 'move-player', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => safely({ type: 'release-player', playerId: item.player.id })} /> : <div className="empty-roster-slot"><span>+</span><small>{slot.startsWith('DL') ? 'Defensive line' : slot.startsWith('LB') ? 'Linebacker' : slot.startsWith('DB') ? 'Defensive back' : 'IDP flex'}</small></div>}</div>)}</div></section>
-      <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">BENCH</span><h2>Reserve defenders</h2></div><span className="data-pill">{bench.length} / 5</span></div>{bench.length ? <div className="reserve-list">{bench.map((entry) => <RosterEntryCard key={entry.player.id} entry={entry} teamId="you" onOpen={setProfile} onMove={(item, nextSlot) => safely({ type: 'move-player', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => safely({ type: 'release-player', playerId: item.player.id })} />)}</div> : <p className="empty-copy">Your extra draft picks will land here. Use the slot menu to promote a reserve into the starting lineup.</p>}</section></div>
+      <ScoringRulesPanel compact />
+      <FormationVisual formation={formation} roster={activeRoster} onChange={(nextFormation) => safely({ type: 'set-formation', formation: nextFormation })} />
+      <div className="team-view-tabs" role="tablist" aria-label="Team views"><button type="button" role="tab" aria-selected={teamTab === 'lineup'} className={teamTab === 'lineup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('lineup')}>Lineup</button><button type="button" role="tab" aria-selected={teamTab === 'matchup'} className={teamTab === 'matchup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('matchup')}>Matchup</button></div>
+      {teamTab === 'matchup' ? <MatchupComparison yourTeam={teamById('you')!} opponent={teamById('opponent')!} formation={formation} onOpen={openProfile} /> : <>
+        <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">STARTING LINEUP</span><h2>Defensive depth chart</h2></div><span className="data-pill">{starterSlots.length} STARTERS</span></div><div className="roster-grid">{starterEntries.map(({ slot, entry }) => { const fresh = entry ? refreshedEntry(entry) : undefined; return <div className={`roster-slot ${entry ? 'roster-slot-filled' : ''}`} key={slot}><span className="slot-label">{slot}</span>{fresh ? <RosterEntryCard entry={fresh} teamId="you" starterSlots={starterSlots} onOpen={openProfile} onMove={(item, nextSlot) => safely({ type: 'move-player', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => safely({ type: 'release-player', playerId: item.player.id })} matchup={matchupForPlayer(fresh.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> : <div className="empty-roster-slot"><span>+</span>        <small>{slot.startsWith('DE') || slot.startsWith('DT') || slot === 'NT' ? 'Defensive line' : slot.includes('LB') || slot === 'MLB' ? 'Linebacker' : 'Defensive back'} · {slot}</small></div>}</div> })}</div></section>
+        <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">BENCH</span><h2>Reserve defenders</h2></div><span className="data-pill">{bench.length} / {ROSTER_LIMIT - starterSlots.length}</span></div><div className="reserve-list">{Array.from({ length: ROSTER_LIMIT - starterSlots.length }, (_, index) => {
+          const entry = bench[index]
+          const slot = `BENCH${index + 1}`
+          return <div className="bench-slot" key={slot}><span className="slot-label">{slot}</span>{entry ? (() => { const fresh = refreshedEntry(entry); return <RosterEntryCard entry={fresh} teamId="you" starterSlots={starterSlots} onOpen={openProfile} onMove={(item, nextSlot) => safely({ type: 'move-player', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => safely({ type: 'release-player', playerId: item.player.id })} matchup={matchupForPlayer(fresh.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> })() : <div className="empty-bench-slot"><span>+</span><strong>Bench spot open</strong></div>}</div>
+        })}</div></section>
+      </>}</div>
   }
 
   function renderDraft() {
@@ -169,50 +677,75 @@ export default function FamousIdpApp() {
     const active = league.draftStatus === 'active'
     const completed = league.draftStatus === 'complete'
     const canPick = active && currentTurn === 'you'
-    return <div className="screen-stack"><section className="panel draft-hero"><div className="draft-hero-copy"><span className="eyebrow">WEEK {String(league.week).padStart(2, '0')} · SNAKE DRAFT</span><h2>{completed ? 'This week’s roster is set.' : active ? canPick ? 'You’re on the clock.' : 'Sunday Storm is picking…' : 'A new defensive unit, every week.'}</h2><p>{completed ? 'Advance to the next NFL week to reset both rosters and open a fresh player pool.' : `Two mock managers · 14 rounds · next scheduled ${nextDraftLabel}`}</p>{!active && !completed && <button className="button-primary" onClick={() => safely({ type: 'start-draft' })}>Start week {league.week} draft <ArrowRight size={15} /></button>}{completed && league.week < 18 && <button className="button-primary" onClick={() => safely({ type: 'next-week' })}>Start next week <ArrowRight size={15} /></button>}</div><div className="draft-progress-ring"><strong>{league.picks.length}<small> / 28</small></strong><span>PICKS MADE</span></div></section>
-      <div className="draft-team-strip">{league.teams.map((team) => <article className={`panel draft-team-card ${currentTurn === team.id && active ? 'turn-active' : ''}`} key={team.id}><span className="team-label">{team.manager}</span><strong>{team.name}</strong><span>{team.roster.length} / {ROSTER_LIMIT} defenders · {teamScore(team.roster).toFixed(1)} season IDP pts</span></article>)}</div>
+    return <div className="screen-stack"><section className="panel draft-hero"><div className="draft-hero-copy"><span className="eyebrow">WEEK {String(league.week).padStart(2, '0')} · SNAKE DRAFT</span><h2>{completed ? 'This week’s roster is set.' : active ? canPick ? 'You’re on the clock.' : 'Sunday Storm is picking…' : 'A new defensive unit, every week.'}</h2><p>{completed ? 'Advance to the next NFL week to reset both rosters and open a fresh player pool.' : `Two mock managers · 14 rounds · next scheduled ${nextDraftLabel}`}</p>{!active && !completed && <button className="button-primary" onClick={() => safely({ type: 'start-draft' })}>Start week {league.week} draft <ArrowRight size={15} /></button>}{completed && league.week < 18 && <button className="button-primary" onClick={() => safely({ type: 'next-week' })}>Start next week <ArrowRight size={15} /></button>}</div><img className="draft-hero-mascot" src="/famous-pirate.png" alt="" /><div className="draft-progress-ring"><strong>{league.picks.length}<small> / 28</small></strong><span>PICKS MADE</span></div></section>
+      <div className="draft-team-strip">{league.teams.map((team) => <article className={`panel draft-team-card ${currentTurn === team.id && active ? 'turn-active' : ''}`} key={team.id}><span className="team-label">{team.manager}</span><strong>{team.name}</strong><span>{team.roster.length} / {ROSTER_LIMIT} defenders · {teamScore(team.roster.map((entry) => ({ ...entry, player: freshPlayer(entry.player) }))).toFixed(1)} season IDP pts</span></article>)}</div>
       {message && <div className="inline-alert" role="alert">{message}</div>}
-      {active && <section className="panel draft-picks-panel"><div className="section-heading"><div><span className="eyebrow">DRAFT BOARD</span><h2>{canPick ? 'Available defenders' : 'Opponent pick in progress'}</h2></div><span className="data-pill">ROUND {Math.min(14, Math.ceil((league.picks.length + 1) / 2))} · PICK {league.picks.length + 1}</span></div>{canPick ? <><div className="player-filters draft-search-filter"><label className="search-field"><Search size={17} /><span className="sr-only">Search draft players</span><input value={query} onChange={(event) => { setQuery(event.target.value); setDraftLimit(24) }} placeholder="Search the draft pool" /></label><label className="filter-select"><span className="sr-only">Filter draft positions</span><select value={group} onChange={(event) => { setGroup(event.target.value); setDraftLimit(24) }}><option>All</option><option>DL</option><option>LB</option><option>DB</option></select><ChevronDown size={14} /></label></div>{draftPlayers.length ? <PlayerStatTable players={draftPlayers.slice(0, draftLimit)} onOpen={setProfile} onDraft={handlePick} draftedIds={draftedIds} showDraftButton /> : <p className="empty-copy">No available defenders match this search.</p>}{draftPlayers.length > draftLimit && <button className="load-more-button" onClick={() => setDraftLimit((limit) => limit + 24)}>Load {Math.min(24, draftPlayers.length - draftLimit)} more defenders</button>}</> : <div className="opponent-turn"><span className="loading-pulse" /> The auto manager will make its pick after your selection.</div>}</section>}
-      <section className="panel pick-history-panel"><div className="section-heading"><div><span className="eyebrow">PICK HISTORY</span><h2>Draft so far</h2></div><span className="data-pill">{league.picks.length} PICKS</span></div>{league.picks.length ? <div className="pick-history-list">{league.picks.slice().reverse().map((pick) => <button key={pick.number} className="pick-history-row" onClick={() => setProfile(pick.player)}><span className="pick-number">{pick.round}.{String(pick.number).padStart(2, '0')}</span><PlayerPhoto player={pick.player} /><span className="pick-name"><strong>{pick.player.name}</strong><small>{pick.player.position} · {pick.player.team}</small></span><span className="pick-team-name">{teamById(pick.teamId)?.name}</span><ArrowRight size={14} /></button>)}</div> : <p className="empty-copy">Start the draft to see each selection here. The first pick belongs to Gridiron Guardians.</p>}</section>
+      <ScoringRulesPanel compact />
+      {active && <section className="panel draft-picks-panel"><div className="section-heading"><div><span className="eyebrow">DRAFT BOARD</span><h2>{canPick ? 'Available defenders' : 'Opponent pick in progress'}</h2></div><span className="data-pill">ROUND {Math.min(14, Math.ceil((league.picks.length + 1) / 2))} · PICK {league.picks.length + 1}</span></div>{canPick ? <><div className="player-filters draft-search-filter"><label className="search-field"><Search size={17} /><span className="sr-only">Search draft players</span><input value={query} onChange={(event) => { setQuery(event.target.value); setDraftLimit(24) }} placeholder="Search the draft pool" /></label><label className="filter-select"><span className="sr-only">Filter draft positions</span><select value={group} onChange={(event) => { setGroup(event.target.value); setDraftLimit(24) }}><option>All</option><option>DL</option><option>LB</option><option>DB</option></select><ChevronDown size={14} /></label><PlayerSortSelect value={sortBy} onChange={setSortBy} /></div>{playerData?.matchupError && <p className="matchup-data-warning">{playerData.matchupError}</p>}{draftPlayers.length ? <PlayerStatTable players={draftPlayers.slice(0, draftLimit)} onOpen={openProfile} onDraft={handlePick} draftedIds={draftedIds} showDraftButton getMatchup={matchupForPlayer} positionRanks={positionRanks} /> : <p className="empty-copy">No available defenders match this search.</p>}{draftPlayers.length > draftLimit && <button className="load-more-button" onClick={() => setDraftLimit((limit) => limit + 24)}>Load {Math.min(24, draftPlayers.length - draftLimit)} more defenders</button>}</> : <div className="opponent-turn"><span className="loading-pulse" /> The auto manager will make its pick after your selection.</div>}</section>}
+      <section className="panel pick-history-panel"><div className="section-heading"><div><span className="eyebrow">PICK HISTORY</span><h2>Draft so far</h2></div><span className="data-pill">{league.picks.length} PICKS</span></div>{league.picks.length ? <div className="pick-history-list">{league.picks.slice().reverse().map((pick) => { const player = playersById.get(pick.player.id) ?? pick.player; return <button key={pick.number} className="pick-history-row" onClick={() => openProfile(player)}><span className="pick-number">{pick.round}.{String(pick.number).padStart(2, '0')}</span><PlayerPhoto player={player} /><span className="pick-name"><strong>{player.name}</strong><small>{player.position} · {player.team}</small></span><span className="pick-team-name">{teamById(pick.teamId)?.name}</span><ArrowRight size={14} /></button> })}</div> : <p className="empty-copy">Start the draft to see each selection here. The first pick belongs to Gridiron Guardians.</p>}</section>
       {message && <div className="inline-alert" role="alert">{message}</div>}
     </div>
   }
 
   function renderPlayers() {
-    return <div className="screen-stack"><div className="player-filters"><label className="search-field"><Search size={17} /><span className="sr-only">Search defenders</span><input value={query} onChange={(event) => { setQuery(event.target.value); setPlayerLimit(60); setDraftLimit(24) }} placeholder="Search name, team, position" /></label><label className="filter-select"><span className="sr-only">Position group</span><select value={group} onChange={(event) => { setGroup(event.target.value); setPlayerLimit(60); setDraftLimit(24) }}><option>All</option><option>DL</option><option>LB</option><option>DB</option></select><ChevronDown size={14} /></label></div><div className="data-source-banner"><Activity size={15} /><span>{playerData ? `${playerData.season} season · ${playerData.statsThrough}` : 'Free NFL roster and stat feeds'}</span></div>{playerError ? <div className="inline-alert" role="alert">{playerError.message}. Try reloading the player list.</div> : playersLoading ? <LoadingState label="Loading NFL player roster and stats…" /> : <section className="panel player-table-panel"><div className="section-heading"><div><span className="eyebrow">DEFENSIVE PLAYER POOL</span><h2>{filteredPlayers.length.toLocaleString()} defenders</h2></div><span className="data-pill">SORTED BY IDP PTS</span></div><PlayerStatTable players={filteredPlayers.slice(0, playerLimit)} onOpen={setProfile} draftedIds={draftedIds} /></section>}{filteredPlayers.length > playerLimit && <button className="load-more-button" onClick={() => setPlayerLimit((limit) => limit + 60)}>Load {Math.min(60, filteredPlayers.length - playerLimit)} more defenders</button>}</div>
+    return <div className="screen-stack"><div className="player-filters"><label className="search-field"><Search size={17} /><span className="sr-only">Search defenders</span><input value={query} onChange={(event) => { setQuery(event.target.value); setPlayerLimit(60); setDraftLimit(24) }} placeholder="Search name, team, position" /></label><label className="filter-select"><span className="sr-only">Position group</span><select value={group} onChange={(event) => { setGroup(event.target.value); setPlayerLimit(60); setDraftLimit(24) }}><option value="All">All positions</option><option>DL</option><option>LB</option><option>DB</option></select><ChevronDown size={14} /></label><PlayerSortSelect value={sortBy} onChange={setSortBy} /></div><div className="data-source-banner"><Activity size={15} /><span>{playerData ? `${playerData.season} season · ${playerData.statsThrough}` : 'Free NFL roster and stat feeds'}</span><span className="matchup-legend">Matchup rank 1 = toughest · FPA/G = position-group points allowed per game</span></div><ScoringRulesPanel compact />{playerError ? <div className="inline-alert" role="alert">{playerError.message}. Try reloading the player list.</div> : playersLoading ? <LoadingState label="Loading NFL player roster and stats…" /> : <>{playerData?.statsError && <p className="matchup-data-warning">Player totals and game logs may be incomplete: {playerData.statsError}</p>}{playerData?.matchupError && <p className="matchup-data-warning">{playerData.matchupError}</p>}<section className="panel player-table-panel"><div className="section-heading"><div><span className="eyebrow">DEFENSIVE PLAYER POOL</span><h2>{filteredPlayers.length.toLocaleString()} defenders</h2></div><span className="data-pill">SORTED BY {sortBy === 'pointsPerGame' ? 'IDP PTS / GAME' : sortBy === 'points' ? 'SEASON IDP PTS' : sortBy === 'matchup' ? 'EASIEST MATCHUP' : 'TACKLES'}</span></div><PlayerStatTable players={filteredPlayers.slice(0, playerLimit)} onOpen={openProfile} draftedIds={draftedIds} getMatchup={matchupForPlayer} positionRanks={positionRanks} /></section></>}{filteredPlayers.length > playerLimit && <button className="load-more-button" onClick={() => setPlayerLimit((limit) => limit + 60)}>Load {Math.min(60, filteredPlayers.length - playerLimit)} more defenders</button>}</div>
   }
 
   function renderLeague() {
     if (!league) return <LoadingState label="Loading league standings…" />
-    return <div className="screen-stack"><section className="panel league-overview"><div className="league-overview-top"><div><span className="eyebrow">SHARED MOCK LEAGUE</span><h2>Famous Weekly IDP</h2><p>Two-team head-to-head · 2026 season · Wednesday snake draft</p></div><span className="league-state-chip"><span /> {league.draftStatus}</span></div><div className="league-pairing">{league.teams.map((team, index) => <article className="league-team-card" key={team.id}><div className="league-team-icon">{index === 0 ? 'GG' : 'SS'}</div><span className="eyebrow">{team.manager}</span><h3>{team.name}</h3><strong>{teamScore(team.roster).toFixed(1)} <small>IDP PTS</small></strong><span>{team.roster.length} players rostered</span></article>)}</div><div className="league-rule-strip"><span><Users size={15} /> 2 managers</span><span><ClipboardList size={15} /> 14 picks each</span><span><CalendarDays size={15} /> Every Wednesday</span></div></section>
-    <section className="panel league-rosters-panel"><div className="section-heading"><div><span className="eyebrow">ROSTER COMPARISON</span><h2>League rosters</h2></div><button className="text-action" onClick={() => setView('team')}>Manage mine <ArrowRight size={14} /></button></div>{league.teams.map((team) => <div className="opponent-roster-block" key={team.id}><div className="opponent-heading"><strong>{team.name}</strong><span>{team.roster.length} players · {teamScore(team.roster).toFixed(1)} pts</span></div>{team.roster.length ? team.roster.map((entry) => <RosterEntryCard key={entry.player.id} entry={entry} teamId={team.id} onOpen={setProfile} />) : <p className="empty-copy">No defenders drafted yet.</p>}</div>)}</section><section className="panel scoring-panel"><div className="section-heading"><div><span className="eyebrow">SCORING SETTINGS</span><h2>IDP standard</h2></div><BarChart3 size={18} /></div><div className="scoring-grid">{[['Solo tackle', '1.0'], ['Assisted tackle', '0.5'], ['Sack', '3.0'], ['Interception', '4.0'], ['Forced fumble', '2.0'], ['Fumble recovery', '2.0'], ['Pass defended', '1.0'], ['Safety', '4.0'], ['Defensive TD', '6.0'], ['Tackle for loss', '1.0'], ['QB hit', '0.5']].map(([name, value]) => <div key={name}><span>{name}</span><strong>{value}</strong></div>)}</div></section><button className="reset-demo-button" onClick={() => safely({ type: 'reset' })}>Reset shared demo league</button></div>
+    return <div className="screen-stack"><section className="panel league-overview"><div className="league-overview-top"><div><span className="eyebrow">LOCAL PREVIEW LEAGUE</span><h2>Famous Weekly IDP</h2><p>Two-team head-to-head · 2026 season · Wednesday snake draft</p></div><span className="league-state-chip"><span /> {league.draftStatus}</span></div><div className="league-pairing">{league.teams.map((team, index) => <article className="league-team-card" key={team.id}><div className="league-team-icon">{index === 0 ? 'GG' : 'SS'}</div><span className="eyebrow">{team.manager}</span><h3>{team.name}</h3><strong>{teamScore(team.roster.map((entry) => ({ ...entry, player: freshPlayer(entry.player) }))).toFixed(1)} <small>IDP PTS</small></strong><span>{team.roster.length} players rostered</span></article>)}</div><div className="league-rule-strip"><span><Users size={15} /> 2 managers</span><span><ClipboardList size={15} /> 14 picks each</span><span><CalendarDays size={15} /> Every Wednesday</span></div></section>
+    <section className="panel league-rosters-panel"><div className="section-heading"><div><span className="eyebrow">ROSTER COMPARISON</span><h2>League rosters</h2></div><button className="text-action" onClick={() => setView('team')}>Manage mine <ArrowRight size={14} /></button></div>{league.teams.map((team) => <div className="opponent-roster-block" key={team.id}><div className="opponent-heading"><strong>{team.name}</strong><span>{team.roster.length} players · {teamScore(team.roster.map((entry) => ({ ...entry, player: freshPlayer(entry.player) }))).toFixed(1)} pts</span></div>{team.roster.length ? team.roster.map((entry) => { const fresh = { ...entry, player: freshPlayer(entry.player) }; return <RosterEntryCard key={entry.player.id} entry={fresh} teamId={team.id} onOpen={openProfile} matchup={matchupForPlayer(fresh.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> }) : <p className="empty-copy">No defenders drafted yet.</p>}</div>)}</section><ScoringRulesPanel compact /><button className="reset-demo-button" onClick={() => safely({ type: 'reset' })}>Reset local preview league</button></div>
   }
 
   function renderCatalog() {
-    const statSections = [
-      { title: 'Individual Player Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'individual' || stat.statType === 'derived') },
-      { title: 'Team Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'team') },
-      { title: 'Next Gen Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'next-gen') },
-    ]
+    if (demoMode) {
+      const statSections = [
+        { title: 'Individual Player Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'individual' || stat.statType === 'derived') },
+        { title: 'Team Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'team') },
+        { title: 'Next Gen Stats', stats: defensiveStatCatalog.filter((stat) => stat.statType === 'next-gen') },
+      ]
 
-    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Scoring settings</h2></div></section>{statSections.map(({ title, stats }) => <section className="panel lm-stat-section" key={title}><h3>{title}</h3><div className="scoring-edit-header"><span>STAT</span><span>FANTASY POINTS</span></div>{stats.map((stat) => <label className="scoring-edit-row" key={stat.id}><span>{stat.name}</span><input aria-label={`${stat.name} fantasy points`} type="number" min="0" max="100" step="0.1" inputMode="decimal" value={scoringValues[stat.id] ?? '0'} onChange={(event) => setScoringValues((values) => ({ ...values, [stat.id]: event.target.value }))} /></label>)}</section>)}</div>
+      return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LOCAL PREVIEW · LEAGUE MANAGER</span><h2>Scoring settings</h2><p>Adjust the scoring catalog while building the app. These preview values are temporary and do not affect shared league results.</p></div></section>{statSections.map(({ title, stats }) => <section className="panel lm-stat-section" key={title}><h3>{title}</h3><div className="scoring-edit-header"><span>STAT</span><span>FANTASY POINTS</span></div>{stats.map((stat) => <label className="scoring-edit-row" key={stat.id}><span>{stat.name}</span><input aria-label={`${stat.name} fantasy points`} type="number" min="-100" max="100" step="0.1" inputMode="decimal" value={previewScoringValues[stat.id] ?? '0'} onChange={(event) => setPreviewScoringValues((values) => ({ ...values, [stat.id]: event.target.value }))} /></label>)}</section>)}</div>
+    }
+
+    return <div className="screen-stack"><section className="panel lm-tools-intro"><div><span className="eyebrow">LEAGUE MANAGER</span><h2>Scoring settings</h2><p>Configure the tracked IDP stats used to finalize weekly matchup results. Negative values are available for penalties.</p></div></section>{message && <div className="inline-alert" role="alert">{message}</div>}{!managedLeague && <section className="panel"><p className="empty-copy">Create or select a league to manage its scoring settings.</p></section>}{managedLeague && <section className="panel lm-stat-section"><div className="scoring-edit-header"><span>TRACKED PLAYER STAT</span><span>FANTASY POINTS</span></div>{SCORING_STATS.map(({ key, label, category }) => <label className="scoring-edit-row" key={key}><span>{category} · {label}</span><input aria-label={`${label} fantasy points`} type="number" min="-100" max="100" step="0.1" inputMode="decimal" value={scoringValues[key]} disabled={managedLeague.currentMemberRole !== 'commissioner'} onChange={(event) => setScoringDraft({ leagueId: managedLeague.league.id, values: { ...scoringValues, [key]: event.target.value } })} /></label>)}{managedLeague.currentMemberRole === 'commissioner' && <button className="button-primary" onClick={saveManagedScoring}>Save scoring settings</button>}<p className="data-source-note">Stats not present in the provider feed score as zero until the data becomes available.</p></section>}</div>
   }
 
   function renderTeams() {
-    return <div className="screen-stack"><section className="panel teams-intro"><span className="eyebrow">NFL DIRECTORY</span><h2>Every team. One visual system.</h2><p>Team marks are served from ESPN’s public team-logo CDN, with the same size and treatment throughout the app.</p></section><div className="nfl-team-grid">{NFL_TEAMS.map((team) => <article className="panel nfl-team-card" key={team.abbreviation}><span className="nfl-team-logo"><img src={team.logo} alt={`${team.name} logo`} loading="lazy" onError={(event) => { event.currentTarget.style.display = 'none' }} /></span><strong>{team.name}</strong><span>{team.abbreviation}</span></article>)}</div></div>
+    return <div className="screen-stack"><section className="panel teams-intro"><span className="eyebrow">NFL DIRECTORY</span><h2>Team schedules & IDP matchup strength</h2><p>Upcoming opponents and position-specific defensive fantasy points allowed, calculated from completed regular-season games.</p></section><ScoringRulesPanel compact />{playerData?.matchupError && <p className="matchup-data-warning">{playerData.matchupError}</p>}{playerData?.statsError && <p className="matchup-data-warning">Position rankings unavailable: {playerData.statsError}</p>}<div className="nfl-team-grid">{NFL_TEAMS.map((team) => {
+      const matchup = playerData?.matchups.teams[team.abbreviation]
+      return <article className="panel nfl-team-card" key={team.abbreviation}><span className="nfl-team-logo"><img src={team.logo} alt={`${team.name} logo`} loading="lazy" onError={(event) => { event.currentTarget.style.display = 'none' }} /></span><strong>{team.name}</strong><span>{team.abbreviation}</span><div className="nfl-team-nextgame">{matchup?.isBye ? `WEEK ${matchup.week} · BYE` : matchup?.opponent ? `WEEK ${matchup.week} · ${matchup.home ? 'VS' : '@'} ${getNflTeam(matchup.opponent)?.abbreviation ?? matchup.opponent}` : 'UPCOMING GAME N/A'}</div>{matchup?.opponent && <div className="nfl-team-ratings">{(['DL', 'LB', 'DB'] as const).map((positionGroup) => {
+        const rating = matchup.pointsAllowed[positionGroup]
+        return <span key={positionGroup}><b>{positionGroup}</b>{rating?.pointsAllowedPerGame === null || !rating ? '—' : `${rating.pointsAllowedPerGame.toFixed(1)} #${rating.rank}`}</span>
+      })}</div>}</article>
+    })}</div><p className="matchup-source-note">Team ratings show the upcoming opponent’s fantasy points allowed per game to opposing IDP position groups. Rank 1 allows the fewest points; sample games shown in player profiles.</p></div>
   }
 
   const navItems: { id: View; label: string; icon: typeof Shield }[] = [
     { id: 'team', label: 'My Team', icon: Shield }, { id: 'draft', label: 'Draft', icon: ClipboardList },
-    { id: 'players', label: 'Players', icon: Search }, { id: 'league', label: 'League', icon: Users }, { id: 'teams', label: 'NFL Teams', icon: Activity }, { id: 'lm-tools', label: 'LM Tools', icon: BarChart3 },
+    { id: 'players', label: 'Players', icon: Search }, { id: 'league', label: 'My Leagues', icon: Users }, { id: 'teams', label: 'NFL Teams', icon: Activity }, { id: 'lm-tools', label: 'LM Tools', icon: BarChart3 },
   ]
 
-  if (leagueError) return <main className="app-error"><h1>Mock league unavailable</h1><p>{leagueError.message}. Reload the page to try again.</p></main>
+  function renderCurrentView() {
+    if (view === 'team') {
+      if (demoMode) return renderTeam()
+      return activeLeagueId ? managedLeague ? renderManagedTeam() : <LoadingState label="Loading your roster…" /> : <section className="panel league-empty-state"><h2>Join or create a league to manage your team.</h2><button className="button-primary" onClick={() => setView('league')}>Go to My Leagues</button></section>
+    }
+    if (view === 'draft') {
+      if (demoMode) return renderDraft()
+      return activeLeagueId ? managedLeague ? renderManagedDraft() : <LoadingState label="Loading your weekly draft…" /> : <section className="panel league-empty-state"><h2>Join or create a league before drafting.</h2><button className="button-primary" onClick={() => setView('league')}>Go to My Leagues</button></section>
+    }
+    if (view === 'players') return renderPlayers()
+    if (view === 'league') return demoMode ? renderLeague() : renderLeagueManager()
+    if (view === 'teams') return renderTeams()
+    return renderCatalog()
+  }
 
-  return <main className="famous-app"><aside className={`desktop-sidebar ${menuOpen ? 'mobile-sidebar-open' : ''}`}><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span><button className="drawer-close" onClick={() => setMenuOpen(false)} aria-label="Close navigation"><X size={20} /></button></div><div className="sidebar-league"><span className="sidebar-league-mark">F</span><span><small>ACTIVE LEAGUE</small><strong>Famous Weekly</strong></span><ChevronDown size={14} /></div><nav aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => { setView(id); setMenuOpen(false) }} aria-current={view === id ? 'page' : undefined}><Icon size={18} />{label}{id === 'draft' && league?.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="sidebar-bottom"><span className="online-indicator" /><span>Shared mock league</span><small>Two managers · weekly reset</small></div></aside>
-    {menuOpen && <button className="sidebar-scrim" aria-label="Close navigation menu" onClick={() => setMenuOpen(false)} />}
-    <div className="app-content"><div className="mobile-topline"><button className="menu-toggle" onClick={() => setMenuOpen(true)} aria-label="Open page navigation" aria-expanded={menuOpen}><Menu size={23} /></button><span className="mobile-brand-lockup"><img src="/famous-pirate.png" alt="" />FAMOUS</span><span className="mobile-week-mark">WEEK {String(league?.week ?? 11).padStart(2, '0')}</span></div><div className="main-content-inner">{headerContent()}{message && view !== 'draft' && <div className="inline-alert" role="alert">{message}</div>}{view === 'team' ? renderTeam() : view === 'draft' ? renderDraft() : view === 'players' ? renderPlayers() : view === 'league' ? renderLeague() : view === 'teams' ? renderTeams() : renderCatalog()}<footer className="app-footer"><span>Player feed: Sleeper API</span><span>Stats: nflverse · free, non-live data</span></footer></div></div>
-    {profile && <div className="profile-backdrop" onClick={() => setProfile(null)}><div className="profile-dialog-wrap" onClick={(event) => event.stopPropagation()}><PlayerProfile player={profile} onClose={() => setProfile(null)} /></div></div>}
+  if (leagueError && !activeLeagueId) return <main className="app-error"><h1>League unavailable</h1><p>{leagueError.message}. Reload the page to try again.</p></main>
+
+  return <main className="famous-app"><header className="top-navigation"><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span></div><div className="active-league-mark"><span>F</span><span><small>{demoMode ? 'PREVIEW MODE' : 'ACTIVE LEAGUE'}</small><strong>{demoMode ? 'Local demo' : managedLeague?.league.name ?? 'No league selected'}</strong></span></div><nav className="primary-navigation" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={16} /><span>{label}</span>{id === 'draft' && managedLeague?.league.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="topbar-actions"><div className="header-profile"><span className="profile-avatar">{user.name.charAt(0).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span></div><button className="settings-button" onClick={() => setView('lm-tools')} aria-label="Open scoring settings" title="Scoring settings"><Settings2 size={18} /></button>{!demoMode && <button className="sign-out-button" onClick={async () => { await authClient.signOut(); window.location.assign('/') }}>Sign out</button>}</div></header>
+    <div className="main-content-inner">{demoMode && <div className="notice-banner" role="status"><Shield size={18} /><span><strong>Local preview mode</strong><small>Demo league changes last only for this browser session. Accounts, invitations, and shared leagues need database setup.</small></span></div>}{headerContent()}{message && <div className="inline-alert" role="alert">{message}</div>}{renderCurrentView()}<footer className="app-footer"><span>Player feed: Sleeper API</span><span>Stats: nflverse · free, non-live data</span></footer></div>
+    {currentProfile && <div className="profile-backdrop" onClick={() => setProfile(null)}><div className="profile-dialog-wrap" onClick={(event) => event.stopPropagation()}><PlayerProfile player={currentProfile} positionRank={positionRanks.get(currentProfile.id) ?? null} matchup={matchupForPlayer(currentProfile)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} season={playerData?.season ?? league?.season ?? 2026} statsThrough={playerData?.statsThrough ?? 'No weekly statistics available'} onClose={() => setProfile(null)} /></div></div>}
     {leagueLoading && <div className="sync-indicator" aria-live="polite"><span className="loading-pulse" /> Syncing league</div>}
   </main>
 }

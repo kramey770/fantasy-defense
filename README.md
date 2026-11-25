@@ -22,6 +22,32 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## League setup
+
+The league application requires a Neon Auth instance and a PostgreSQL database:
+
+```text
+DATABASE_URL=postgresql://...
+NEON_AUTH_BASE_URL=https://your-neon-auth-instance.neon.tech
+NEON_AUTH_COOKIE_SECRET=<random secret of at least 32 characters>
+```
+
+Apply the initial league tables before starting the application:
+
+```sh
+psql "$DATABASE_URL" -f db/migrations/0001_league_core.sql
+```
+
+When running `pnpm dev` without those credentials, the app opens in a local preview mode so you can work on the UI and try the demo draft. Preview changes are held only in browser memory and do not support real accounts, invitations, or shared leagues. The setup gate remains enabled in production; configure Neon before deploying the account-backed league experience.
+
+Neon Auth provides account sessions. League creation, membership, drafting, roster changes, invitations, and matchup results are stored in PostgreSQL. Invite links expire after seven days and remain usable only while the league has open spots. Weekly drafts are snake drafts; each team receives 14 picks, then the commissioner advances to the next week. Prior picks, rosters, matchup scores, and standings remain in the database.
+
+Player projections are estimates based on the last three available weekly IDP scores, falling back to season points per game. Final matchup results are finalized by the commissioner after the NFL data feed reports that the fantasy week is complete. Available NFL player bios and weekly stats come from Sleeper and nflverse; this app does not currently have a live or licensed projection feed.
+
+Commissioners can customize scoring for the tracked individual defensive statistics in League Manager. The scoring values are stored with the league and applied when weekly results are finalized; player list projections remain estimates using the app's standard IDP scoring weights.
+
+The default defensive fantasy scoring system is V1.1: solo tackle 1.25, assisted tackle 0.75, tackle for loss +1.5, missed tackle -0.5; sack 4, QB hit 1.5, hurry 1, knockdown 1.5, batted pass 1.5; interception 5, forced fumble 3, fumble recovery 3; pass defended 2.5, defensive target 0, completion allowed -0.25; defensive touchdown 6, interception-return touchdown +6, safety 5; special-teams tackle 0.75, assisted tackle 0.5, blocked kick/punt 3, forced fumble 3, recovery 2; interception-return yards 0.1 per yard and interception return 0.5. Blitzes, combined tackles, sack yards, and tackle-for-loss yards score 0.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 ## Learn More

@@ -1,9 +1,19 @@
-import type { LeagueAction, LeagueState, NflPlayer, RosterEntry } from './types'
+import type { DefensiveFormation, LeagueAction, LeagueState, NflPlayer, RosterEntry } from './types'
 
-export const STARTER_SLOTS = ['DL1', 'DL2', 'LB1', 'LB2', 'LB3', 'DB1', 'DB2', 'DB3', 'FLEX'] as const
+export function getStarterSlots(formation: DefensiveFormation) {
+  if (formation === '3-4') return ['DE1', 'NT', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
+  if (formation === '4-3') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
+  if (formation === '4-4') return ['DE1', 'DT1', 'DT2', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'CB2']
+  if (formation === 'nickel') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB', 'CB1', 'CB2', 'FS', 'SS', 'NICKEL']
+  if (formation === 'dime') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'CB1', 'CB2', 'NICKEL', 'DIME', 'FS', 'SS']
+  return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
+}
+
+export const DEFAULT_FORMATION: DefensiveFormation = '4-3'
+export const STARTER_SLOTS = getStarterSlots(DEFAULT_FORMATION)
 export const ROSTER_LIMIT = 14
 
-function nextWednesday(from = new Date()) {
+export function nextWednesday(from = new Date()) {
   const date = new Date(from)
   const daysUntilWednesday = (3 - date.getDay() + 7) % 7 || 7
   date.setDate(date.getDate() + daysUntilWednesday)
@@ -13,12 +23,12 @@ function nextWednesday(from = new Date()) {
 
 export function createInitialLeague(): LeagueState {
   return {
-    id: 'demo', season: 2026, week: 11, draftStatus: 'scheduled', nextDraftAt: nextWednesday(),
+    id: 'demo', season: 2026, week: 11, formation: DEFAULT_FORMATION, draftStatus: 'scheduled', nextDraftAt: nextWednesday(),
     teams: [
       { id: 'you', name: 'Gridiron Guardians', manager: 'You', roster: [], points: 0 },
       { id: 'opponent', name: 'Sunday Storm', manager: 'Auto manager', roster: [], points: 0 },
     ],
-    picks: [], updatedAt: new Date().toISOString(),
+    picks: [], history: [], updatedAt: new Date().toISOString(),
   }
 }
 
@@ -28,17 +38,24 @@ function teamForPick(pickNumber: number): 'you' | 'opponent' {
   return round % 2 === 1 ? (withinRound ? 'you' : 'opponent') : (withinRound ? 'opponent' : 'you')
 }
 
-function compatibleSlot(player: NflPlayer, slot: string) {
+export function compatibleSlot(player: NflPlayer, slot: string) {
+  const position = player.position.toUpperCase()
   if (slot === 'FLEX') return true
-  if (slot.startsWith('DL')) return player.group === 'DL'
-  if (slot.startsWith('LB')) return player.group === 'LB'
-  if (slot.startsWith('DB')) return player.group === 'DB'
+  if (slot.startsWith('DE')) return ['DE', 'EDGE', 'DL'].includes(position)
+  if (slot === 'NT' || slot.startsWith('DT')) return ['DT', 'NT', 'DL'].includes(position)
+  if (slot.startsWith('MLB')) return ['MLB', 'LB', 'ILB'].includes(position)
+  if (slot.startsWith('ILB')) return ['ILB', 'LB', 'MLB'].includes(position)
+  if (slot.startsWith('OLB')) return ['OLB', 'LB', 'EDGE'].includes(position)
+  if (slot.startsWith('CB') || slot === 'NICKEL' || slot === 'DIME') return ['CB', 'DB'].includes(position)
+  if (slot === 'FS') return ['FS', 'S', 'SAF', 'DB'].includes(position)
+  if (slot === 'SS') return ['SS', 'S', 'SAF', 'DB'].includes(position)
+  if (slot.startsWith('LB') || slot === 'OLB') return player.group === 'LB'
   return false
 }
 
-function firstOpenSlot(player: NflPlayer, roster: RosterEntry[]) {
+function firstOpenSlot(player: NflPlayer, roster: RosterEntry[], formation: DefensiveFormation) {
   const taken = new Set(roster.flatMap((entry) => entry.slot ? [entry.slot] : []))
-  const slots = [...STARTER_SLOTS].sort((a, b) => (a === 'FLEX' ? 1 : 0) - (b === 'FLEX' ? 1 : 0))
+  const slots = getStarterSlots(formation)
   return slots.find((slot) => !taken.has(slot) && compatibleSlot(player, slot)) ?? null
 }
 
@@ -57,15 +74,39 @@ export function applyLeagueAction(state: LeagueState, action: LeagueAction): Lea
     const team = next.teams.find((entry) => entry.id === teamId)
     if (!team || team.roster.length >= ROSTER_LIMIT) throw new Error('That roster is full.')
     const player = action.player
-    team.roster.push({ player, slot: firstOpenSlot(player, team.roster) })
+    team.roster.push({ player, slot: firstOpenSlot(player, team.roster, next.formation ?? DEFAULT_FORMATION) })
     next.picks.push({ number: next.picks.length + 1, teamId, player, round: Math.ceil((next.picks.length + 1) / 2) })
     if (next.picks.length === ROSTER_LIMIT * 2) next.draftStatus = 'complete'
+  } else if (action.type === 'set-formation') {
+    if (!['3-4', '4-4', '4-3', 'nickel', 'dime', 'tampa-2'].includes(action.formation)) throw new Error('Choose a supported defensive formation.')
+    next.formation = action.formation
+    const slots = getStarterSlots(action.formation)
+    next.teams = next.teams.map((team) => {
+      const roster = team.roster.map((entry) => ({ ...entry, slot: null as string | null }))
+      const occupied = new Set<string>()
+      for (const entry of team.roster) {
+        if (entry.slot && slots.includes(entry.slot) && compatibleSlot(entry.player, entry.slot) && !occupied.has(entry.slot)) {
+          roster.find((candidate) => candidate.player.id === entry.player.id)!.slot = entry.slot
+          occupied.add(entry.slot)
+        }
+      }
+      for (const entry of roster) {
+        if (entry.slot) continue
+        const slot = slots.find((candidate) => !occupied.has(candidate) && compatibleSlot(entry.player, candidate))
+        if (slot) {
+          entry.slot = slot
+          occupied.add(slot)
+        }
+      }
+      return { ...team, roster }
+    })
   } else if (action.type === 'move-player') {
     const team = next.teams.find((entry) => entry.id === 'you')
     const entry = team?.roster.find((item) => item.player.id === action.playerId)
     if (!entry || !team) throw new Error('That player is not on your roster.')
     if (action.slot !== null) {
-      if (!(STARTER_SLOTS as readonly string[]).includes(action.slot) || !compatibleSlot(entry.player, action.slot)) throw new Error('That player is not eligible for this starter slot.')
+      const slots = getStarterSlots(next.formation ?? DEFAULT_FORMATION)
+      if (!slots.includes(action.slot) || !compatibleSlot(entry.player, action.slot)) throw new Error('That player is not eligible for this starter slot.')
       const slotTaken = team.roster.some((item) => item.slot === action.slot && item.player.id !== action.playerId)
       if (slotTaken) throw new Error('That starter slot is already occupied.')
     }
@@ -77,6 +118,12 @@ export function applyLeagueAction(state: LeagueState, action: LeagueAction): Lea
   } else if (action.type === 'next-week') {
     if (next.draftStatus !== 'complete') throw new Error('Finish this week’s draft before advancing the league.')
     if (next.week >= 18) throw new Error('The 2026 regular season is complete.')
+    next.history = [...(next.history ?? []), {
+      week: next.week,
+      teams: structuredClone(next.teams),
+      picks: structuredClone(next.picks),
+      completedAt: new Date().toISOString(),
+    }]
     next.week += 1
     next.draftStatus = 'scheduled'
     next.nextDraftAt = nextWednesday()

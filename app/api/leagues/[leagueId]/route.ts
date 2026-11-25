@@ -1,0 +1,222 @@
+import { NextResponse } from 'next/server'
+import { and, asc, eq } from 'drizzle-orm'
+import { getCurrentAuthUser } from '@/lib/auth/session'
+import { db, isLeagueDbConfigured } from '@/lib/db'
+import { leagueDraftPicks, leagueMatchups, leagueMembers, leagueRosterEntries, leagues } from '@/lib/db/schema'
+import { getStarterSlots } from '@/lib/league/state'
+import { buildRoundRobinPairings } from '@/lib/league/scheduling'
+import { DEFAULT_LEAGUE_SCORING } from '@/lib/league/scoring'
+import type { DefensiveFormation } from '@/lib/league/types'
+
+export const dynamic = 'force-dynamic'
+
+type RouteContext = { params: Promise<{ leagueId: string }> }
+const scoringKeys = Object.keys(DEFAULT_LEAGUE_SCORING)
+
+async function startDueDraft(leagueId: string) {
+  await db.transaction(async (tx) => {
+    const [league] = await tx.select().from(leagues).where(eq(leagues.id, leagueId)).for('update').limit(1)
+    if (!league || league.draftStatus !== 'scheduled' || league.nextDraftAt > new Date()) return
+    const members = await tx.select({ id: leagueMembers.id }).from(leagueMembers)
+      .where(eq(leagueMembers.leagueId, leagueId)).orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.id))
+    if (members.length < 2) return
+    await tx.update(leagues).set({ draftStatus: 'active', updatedAt: new Date() }).where(eq(leagues.id, leagueId))
+    const [existing] = await tx.select({ id: leagueMatchups.id }).from(leagueMatchups).where(and(
+      eq(leagueMatchups.leagueId, leagueId),
+      eq(leagueMatchups.week, league.currentWeek),
+    )).limit(1)
+    if (!existing) {
+      const pairings = buildRoundRobinPairings(members, league.currentWeek)
+      if (pairings.length) await tx.insert(leagueMatchups).values(pairings.map((pairing) => ({ leagueId, week: league.currentWeek, ...pairing })))
+    }
+  })
+}
+
+export async function GET(_request: Request, { params }: RouteContext) {
+  const { configured, user } = await getCurrentAuthUser()
+  if (!configured) return NextResponse.json({ error: 'Authentication is not configured.' }, { status: 503 })
+  if (!user) return NextResponse.json({ error: 'Sign in to view this league.' }, { status: 401 })
+  if (!isLeagueDbConfigured) return NextResponse.json({ error: 'League database is not configured.' }, { status: 503 })
+  const { leagueId } = await params
+
+  try {
+    const [membership] = await db.select({ id: leagueMembers.id, role: leagueMembers.role, formation: leagueMembers.formation })
+      .from(leagueMembers).where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.userId, user.id))).limit(1)
+    if (!membership) return NextResponse.json({ error: 'You are not a member of this league.' }, { status: 403 })
+    const [draftSchedule] = await db.select({ draftStatus: leagues.draftStatus, nextDraftAt: leagues.nextDraftAt })
+      .from(leagues).where(eq(leagues.id, leagueId)).limit(1)
+    if (draftSchedule?.draftStatus === 'scheduled' && draftSchedule.nextDraftAt <= new Date()) {
+      await startDueDraft(leagueId)
+    }
+    const [league] = await db.select({
+      id: leagues.id,
+      name: leagues.name,
+      season: leagues.season,
+      currentWeek: leagues.currentWeek,
+      teamLimit: leagues.teamLimit,
+      rosterLimit: leagues.rosterLimit,
+      draftStatus: leagues.draftStatus,
+      nextDraftAt: leagues.nextDraftAt,
+      scoring: leagues.scoring,
+    }).from(leagues).where(eq(leagues.id, leagueId)).limit(1)
+    if (!league) return NextResponse.json({ error: 'League not found.' }, { status: 404 })
+    const members = await db.select({
+      id: leagueMembers.id,
+      displayName: leagueMembers.displayName,
+      teamName: leagueMembers.teamName,
+      role: leagueMembers.role,
+      formation: leagueMembers.formation,
+      wins: leagueMembers.wins,
+      losses: leagueMembers.losses,
+      ties: leagueMembers.ties,
+      pointsFor: leagueMembers.pointsFor,
+      pointsAgainst: leagueMembers.pointsAgainst,
+    }).from(leagueMembers).where(eq(leagueMembers.leagueId, leagueId)).orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.id))
+    const [roster, picks, matchups] = await Promise.all([
+      db.select({
+        memberId: leagueRosterEntries.memberId,
+        playerId: leagueRosterEntries.playerId,
+        slot: leagueRosterEntries.slot,
+        player: leagueRosterEntries.player,
+      }).from(leagueRosterEntries)
+        .where(and(eq(leagueRosterEntries.leagueId, leagueId), eq(leagueRosterEntries.week, league.currentWeek))),
+      db.select({
+        memberId: leagueDraftPicks.memberId,
+        number: leagueDraftPicks.pickNumber,
+        round: leagueDraftPicks.round,
+        player: leagueDraftPicks.player,
+      }).from(leagueDraftPicks)
+        .where(and(eq(leagueDraftPicks.leagueId, leagueId), eq(leagueDraftPicks.week, league.currentWeek))),
+      db.select().from(leagueMatchups)
+        .where(eq(leagueMatchups.leagueId, leagueId))
+        .orderBy(asc(leagueMatchups.week)),
+    ])
+    return NextResponse.json({
+      league,
+      members: members.map((member) => ({
+        ...member,
+        roster: roster.filter((entry) => entry.memberId === member.id),
+        picks: picks.filter((pick) => pick.memberId === member.id),
+      })),
+      currentMemberId: membership.id,
+      currentMemberRole: membership.role,
+      formation: membership.formation,
+      matchups,
+    }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    console.error('Failed to load league:', error)
+    return NextResponse.json({ error: 'Could not load league details.' }, { status: 503 })
+  }
+}
+
+export async function PATCH(request: Request, { params }: RouteContext) {
+  const { configured, user } = await getCurrentAuthUser()
+  if (!configured) return NextResponse.json({ error: 'Authentication is not configured.' }, { status: 503 })
+  if (!user) return NextResponse.json({ error: 'Sign in to update this league.' }, { status: 401 })
+  if (!isLeagueDbConfigured) return NextResponse.json({ error: 'League database is not configured.' }, { status: 503 })
+  const { leagueId } = await params
+
+  let body: Record<string, unknown>
+  try {
+    const parsed: unknown = await request.json()
+    if (!parsed || typeof parsed !== 'object') return NextResponse.json({ error: 'Invalid league update.' }, { status: 400 })
+    body = parsed as Record<string, unknown>
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
+  }
+  const updates: { formation?: DefensiveFormation; teamName?: string } = {}
+  let scoringUpdate: Record<string, number> | undefined
+  if (body.formation !== undefined) {
+    if (!['3-4', '4-4', '4-3', 'nickel', 'dime', 'tampa-2'].includes(String(body.formation))) return NextResponse.json({ error: 'Choose a supported defensive formation.' }, { status: 400 })
+    updates.formation = body.formation as DefensiveFormation
+  }
+  if (body.teamName !== undefined) {
+    if (typeof body.teamName !== 'string' || !body.teamName.trim() || body.teamName.trim().length > 60) return NextResponse.json({ error: 'Team name must be between 1 and 60 characters.' }, { status: 400 })
+    updates.teamName = body.teamName.trim()
+  }
+  if (body.scoring !== undefined) {
+    if (!body.scoring || typeof body.scoring !== 'object' || Array.isArray(body.scoring)) {
+      return NextResponse.json({ error: 'Provide valid scoring values.' }, { status: 400 })
+    }
+    const values = body.scoring as Record<string, unknown>
+    if (Object.keys(values).length !== scoringKeys.length || scoringKeys.some((key) =>
+      typeof values[key] !== 'number' || !Number.isFinite(values[key]) || values[key] < -100 || values[key] > 100,
+    )) {
+      return NextResponse.json({ error: 'Scoring values must include every supported statistic and be between -100 and 100.' }, { status: 400 })
+    }
+    scoringUpdate = Object.fromEntries(scoringKeys.map((key) => [key, values[key] as number]))
+  }
+  if (!Object.keys(updates).length && !scoringUpdate) return NextResponse.json({ error: 'No supported league updates were provided.' }, { status: 400 })
+
+  try {
+    const updated = await db.transaction(async (tx) => {
+      const [league] = await tx.select({ currentWeek: leagues.currentWeek }).from(leagues).where(eq(leagues.id, leagueId)).for('update').limit(1)
+      const [member] = await tx.select().from(leagueMembers).where(and(
+        eq(leagueMembers.leagueId, leagueId),
+        eq(leagueMembers.userId, user.id),
+      )).for('update').limit(1)
+      if (!league || !member) return null
+      if (scoringUpdate) {
+        if (member.role !== 'commissioner') throw new Error('Only the commissioner can update league scoring.')
+        await tx.update(leagues).set({ scoring: scoringUpdate, updatedAt: new Date() }).where(eq(leagues.id, leagueId))
+      }
+      if (updates.formation) {
+        const [finalized] = await tx.select({ id: leagueMatchups.id }).from(leagueMatchups).where(and(
+          eq(leagueMatchups.leagueId, leagueId),
+          eq(leagueMatchups.week, league.currentWeek),
+          eq(leagueMatchups.isFinal, true),
+        )).limit(1)
+        if (finalized) throw new Error('This week’s lineup is locked after results are finalized.')
+        const slots = getStarterSlots(updates.formation as DefensiveFormation)
+        const roster = await tx.select().from(leagueRosterEntries).where(and(
+          eq(leagueRosterEntries.leagueId, leagueId),
+          eq(leagueRosterEntries.memberId, member.id),
+          eq(leagueRosterEntries.week, league.currentWeek),
+        ))
+        const assignments = new Map<string, string | null>()
+        const occupied = new Set<string>()
+        for (const entry of roster) {
+          const slot = entry.slot
+          if (slot && slots.includes(slot) && slot.startsWith(entry.player.group) && !occupied.has(slot)) {
+            assignments.set(entry.id, slot)
+            occupied.add(slot)
+          } else {
+            assignments.set(entry.id, null)
+          }
+        }
+        for (const entry of roster) {
+          if (assignments.get(entry.id)) continue
+          const slot = slots.find((candidate) => !occupied.has(candidate) && candidate.startsWith(entry.player.group))
+          if (slot) {
+            assignments.set(entry.id, slot)
+            occupied.add(slot)
+          }
+        }
+        for (const entry of roster) {
+          await tx.update(leagueRosterEntries).set({ slot: null }).where(eq(leagueRosterEntries.id, entry.id))
+        }
+        for (const entry of roster) {
+          const slot = assignments.get(entry.id)
+          if (slot) await tx.update(leagueRosterEntries).set({ slot }).where(eq(leagueRosterEntries.id, entry.id))
+        }
+      }
+      if (Object.keys(updates).length) {
+        const [saved] = await tx.update(leagueMembers).set(updates).where(eq(leagueMembers.id, member.id))
+          .returning({ id: leagueMembers.id, teamName: leagueMembers.teamName, formation: leagueMembers.formation })
+        return saved ?? null
+      }
+      return { id: member.id, teamName: member.teamName, formation: member.formation }
+    })
+    if (!updated) return NextResponse.json({ error: 'You are not a member of this league.' }, { status: 403 })
+    return NextResponse.json({ member: updated })
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Only the commissioner can update league scoring.') {
+      return NextResponse.json({ error: error.message }, { status: 403 })
+    }
+    if (error instanceof Error && error.message.includes('locked after results')) {
+      return NextResponse.json({ error: error.message }, { status: 409 })
+    }
+    console.error('Failed to update league member settings:', error)
+    return NextResponse.json({ error: 'Could not update your team settings.' }, { status: 409 })
+  }
+}
