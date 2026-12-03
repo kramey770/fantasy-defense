@@ -40,7 +40,11 @@ export async function GET(_request: Request, { params }: RouteContext) {
   const { leagueId } = await params
 
   try {
-    const [membership] = await db.select({ id: leagueMembers.id, role: leagueMembers.role, formation: leagueMembers.formation })
+    const [membership] = await db.select({
+      id: leagueMembers.id,
+      role: leagueMembers.role,
+      formation: leagueMembers.formation,
+    })
       .from(leagueMembers).where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.userId, user.id))).limit(1)
     if (!membership) return NextResponse.json({ error: 'You are not a member of this league.' }, { status: 403 })
     const [draftSchedule] = await db.select({ draftStatus: leagues.draftStatus, nextDraftAt: leagues.nextDraftAt })
@@ -64,6 +68,8 @@ export async function GET(_request: Request, { params }: RouteContext) {
       id: leagueMembers.id,
       displayName: leagueMembers.displayName,
       teamName: leagueMembers.teamName,
+      primaryColor: leagueMembers.primaryColor,
+      secondaryColor: leagueMembers.secondaryColor,
       role: leagueMembers.role,
       formation: leagueMembers.formation,
       wins: leagueMembers.wins,
@@ -124,7 +130,13 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
   }
-  const updates: { formation?: DefensiveFormation; teamName?: string } = {}
+  const updates: {
+    formation?: DefensiveFormation
+    displayName?: string
+    teamName?: string
+    primaryColor?: string
+    secondaryColor?: string
+  } = {}
   let scoringUpdate: Record<string, number> | undefined
   if (body.formation !== undefined) {
     if (!['3-4', '4-4', '4-3', 'nickel', 'dime', 'tampa-2'].includes(String(body.formation))) return NextResponse.json({ error: 'Choose a supported defensive formation.' }, { status: 400 })
@@ -133,6 +145,19 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   if (body.teamName !== undefined) {
     if (typeof body.teamName !== 'string' || !body.teamName.trim() || body.teamName.trim().length > 60) return NextResponse.json({ error: 'Team name must be between 1 and 60 characters.' }, { status: 400 })
     updates.teamName = body.teamName.trim()
+  }
+  if (body.displayName !== undefined) {
+    if (typeof body.displayName !== 'string' || !body.displayName.trim() || body.displayName.trim().length > 60) return NextResponse.json({ error: 'Manager name must be between 1 and 60 characters.' }, { status: 400 })
+    updates.displayName = body.displayName.trim()
+  }
+  for (const key of ['primaryColor', 'secondaryColor'] as const) {
+    const value = body[key]
+    if (value !== undefined) {
+      if (typeof value !== 'string' || !/^#[\da-f]{6}$/i.test(value)) {
+        return NextResponse.json({ error: 'Team colors must be valid six-digit hex colors.' }, { status: 400 })
+      }
+      updates[key] = value.toLowerCase()
+    }
   }
   if (body.scoring !== undefined) {
     if (!body.scoring || typeof body.scoring !== 'object' || Array.isArray(body.scoring)) {
@@ -202,10 +227,24 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       }
       if (Object.keys(updates).length) {
         const [saved] = await tx.update(leagueMembers).set(updates).where(eq(leagueMembers.id, member.id))
-          .returning({ id: leagueMembers.id, teamName: leagueMembers.teamName, formation: leagueMembers.formation })
+          .returning({
+            id: leagueMembers.id,
+            teamName: leagueMembers.teamName,
+            displayName: leagueMembers.displayName,
+            formation: leagueMembers.formation,
+            primaryColor: leagueMembers.primaryColor,
+            secondaryColor: leagueMembers.secondaryColor,
+          })
         return saved ?? null
       }
-      return { id: member.id, teamName: member.teamName, formation: member.formation }
+      return {
+        id: member.id,
+        teamName: member.teamName,
+        displayName: member.displayName,
+        formation: member.formation,
+        primaryColor: member.primaryColor,
+        secondaryColor: member.secondaryColor,
+      }
     })
     if (!updated) return NextResponse.json({ error: 'You are not a member of this league.' }, { status: 403 })
     return NextResponse.json({ member: updated })

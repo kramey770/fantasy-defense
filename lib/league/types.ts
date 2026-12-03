@@ -79,7 +79,7 @@ export type NflPlayer = {
 }
 
 export type RosterEntry = { player: NflPlayer; slot: string | null }
-export type MockTeam = { id: 'you' | 'opponent'; name: string; manager: string; roster: RosterEntry[]; points: number }
+export type MockTeam = { id: 'you' | 'opponent'; name: string; manager: string; roster: RosterEntry[]; points: number; primaryColor?: string; secondaryColor?: string }
 export type DraftPick = { number: number; teamId: 'you' | 'opponent'; player: NflPlayer; round: number }
 export type WeeklyLeagueHistory = {
   week: number

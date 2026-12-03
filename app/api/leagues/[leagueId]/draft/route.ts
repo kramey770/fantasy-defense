@@ -5,8 +5,8 @@ import { db, isLeagueDbConfigured } from '@/lib/db'
 import { leagueDraftPicks, leagueMatchups, leagueMembers, leagueRosterEntries, leagues } from '@/lib/db/schema'
 import { compatibleSlot, getStarterSlots, nextWednesday } from '@/lib/league/state'
 import { buildRoundRobinPairings, snakeDraftMemberIndex } from '@/lib/league/scheduling'
-import { getDefensivePositionGroup } from '@/lib/league/matchups'
-import type { DefensiveFormation, DefensiveStats, NflPlayer } from '@/lib/league/types'
+import type { DefensiveFormation, NflPlayer } from '@/lib/league/types'
+import { emptyDefensiveStats, fetchSportsDataIO, mapSportsDataIOPlayer, sportsDataText } from '@/lib/sportsdataio'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,17 +17,6 @@ type DraftAction =
   | { type: 'move'; playerId: string; slot: string | null }
   | { type: 'release'; playerId: string }
   | { type: 'advance' }
-
-const statKeys: (keyof DefensiveStats)[] = [
-  'games', 'soloTackles', 'assistedTackles', 'tackles', 'sacks', 'sackYards', 'tacklesForLoss',
-  'tacklesForLossYards', 'quarterbackHits', 'quarterbackHurries', 'quarterbackKnockdowns',
-  'battedPasses', 'interceptions', 'interceptionYards', 'interceptionReturnTouchdowns',
-  'interceptionReturns', 'passesDefended', 'defensiveTargets', 'defensiveCompletionsAllowed',
-  'forcedFumbles', 'fumblesRecovered', 'fumbleRecoveryYards', 'safeties', 'defensiveTouchdowns',
-  'missedTackles', 'specialTeamsTackles', 'specialTeamsAssistedTackles', 'blockedKicksPunts',
-  'specialTeamsForcedFumbles', 'specialTeamsFumbleRecoveries', 'blitzes',
-]
-const emptyStats = (): DefensiveStats => Object.fromEntries(statKeys.map((key) => [key, 0])) as DefensiveStats
 
 function parseAction(value: unknown): DraftAction | null {
   if (!value || typeof value !== 'object') return null
@@ -41,35 +30,10 @@ function parseAction(value: unknown): DraftAction | null {
   return null
 }
 
-async function loadCanonicalPlayer(playerId: string): Promise<NflPlayer | null> {
-  const response = await fetch('https://api.sleeper.app/v1/players/nfl', { next: { revalidate: 86400 } })
-  if (!response.ok) throw new Error(`NFL player feed returned ${response.status}.`)
-  const players = await response.json() as Record<string, {
-    player_id: string; full_name?: string; first_name?: string; last_name?: string; team?: string | null;
-    position?: string; active?: boolean; number?: number | null; injury_status?: string | null;
-    headshot?: string | null; height?: string | null; weight?: number | null; age?: number | null; college?: string | null;
-  }>
-  const source = players[playerId]
-  if (!source || source.active === false || !source.team) return null
-  const group = getDefensivePositionGroup(source.position)
-  const name = source.full_name || [source.first_name, source.last_name].filter(Boolean).join(' ')
-  if (!group || !name) return null
-  return {
-    id: source.player_id,
-    name,
-    team: source.team,
-    position: source.position ?? group,
-    group,
-    number: source.number ?? null,
-    injuryStatus: source.injury_status || 'Healthy',
-    headshot: source.headshot || `https://sleepercdn.com/content/nfl/players/${source.player_id}.jpg`,
-    height: source.height ?? null,
-    weight: source.weight ?? null,
-    age: source.age ?? null,
-    college: source.college ?? null,
-    stats: emptyStats(),
-    weeklyStats: [],
-  }
+async function loadCanonicalPlayer(playerId: string, apiKey: string): Promise<NflPlayer | null> {
+  const players = await fetchSportsDataIO('scores/json/PlayersByAvailable', apiKey, 86400)
+  const source = players.find((player) => sportsDataText(player, 'PlayerID') === playerId)
+  return source ? mapSportsDataIOPlayer(source, emptyDefensiveStats(), []) : null
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
@@ -89,8 +53,14 @@ export async function POST(request: Request, { params }: RouteContext) {
 
   let canonicalPlayer: NflPlayer | null = null
   if (action.type === 'pick') {
+    const apiKey = process.env.SPORTSDATAIO_API_KEY?.trim()
+    if (!apiKey) {
+      return NextResponse.json({
+        error: 'SportsDataIO is not configured. Set SPORTSDATAIO_API_KEY in the server environment.',
+      }, { status: 503 })
+    }
     try {
-      canonicalPlayer = await loadCanonicalPlayer(action.playerId)
+      canonicalPlayer = await loadCanonicalPlayer(action.playerId, apiKey)
     } catch (error) {
       console.error('Unable to verify draft player:', error)
       return NextResponse.json({ error: 'Could not verify the selected NFL player.' }, { status: 503 })

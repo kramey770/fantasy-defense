@@ -31,6 +31,8 @@ export const leagueMembers = pgTable('league_members', {
   userId: text('user_id').notNull(),
   displayName: text('display_name').notNull(),
   teamName: text('team_name').notNull(),
+  primaryColor: text('primary_color').notNull().default('#1769ff'),
+  secondaryColor: text('secondary_color').notNull().default('#ffd43b'),
   role: text('role').notNull().default('manager'),
   formation: text('formation').notNull().default('4-3'),
   wins: integer('wins').notNull().default(0),

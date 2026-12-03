@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS league_members (
   user_id text NOT NULL,
   display_name text NOT NULL,
   team_name text NOT NULL,
+  primary_color text NOT NULL DEFAULT '#1769ff',
+  secondary_color text NOT NULL DEFAULT '#ffd43b',
   role text NOT NULL DEFAULT 'manager' CHECK (role IN ('commissioner', 'manager')),
   formation text NOT NULL DEFAULT '4-3' CHECK (formation IN ('3-4', '4-4', '4-3')),
   wins integer NOT NULL DEFAULT 0,

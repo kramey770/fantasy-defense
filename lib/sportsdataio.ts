@@ -1,0 +1,146 @@
+import { getDefensivePositionGroup } from './league/matchups.ts'
+import type { DefensivePositionGroup, DefensiveStats, NflPlayer, WeeklyPlayerStats } from './league/types.ts'
+
+export type SportsDataIORecord = Record<string, unknown>
+
+export function sportsDataText(record: SportsDataIORecord, ...keys: string[]) {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  }
+  return null
+}
+
+export function sportsDataNumber(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  if (typeof value === 'string' && !value.trim()) return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function stat(record: SportsDataIORecord, ...keys: string[]) {
+  for (const key of keys) {
+    const value = sportsDataNumber(record[key])
+    if (value !== null) return value
+  }
+  return 0
+}
+
+function played(record: SportsDataIORecord) {
+  const value = record.Played
+  return value !== false && value !== 0 && value !== '0' && value !== 'false'
+}
+
+export function emptyDefensiveStats(): DefensiveStats {
+  return {
+    games: 0, soloTackles: 0, assistedTackles: 0, tackles: 0, sacks: 0, sackYards: 0,
+    tacklesForLoss: 0, tacklesForLossYards: 0, quarterbackHits: 0, quarterbackHurries: 0,
+    quarterbackKnockdowns: 0, battedPasses: 0, interceptions: 0, interceptionYards: 0,
+    interceptionReturnTouchdowns: 0, interceptionReturns: 0, passesDefended: 0, defensiveTargets: 0,
+    defensiveCompletionsAllowed: 0, forcedFumbles: 0, fumblesRecovered: 0, fumbleRecoveryYards: 0,
+    safeties: 0, defensiveTouchdowns: 0, missedTackles: 0, specialTeamsTackles: 0,
+    specialTeamsAssistedTackles: 0, blockedKicksPunts: 0, specialTeamsForcedFumbles: 0,
+    specialTeamsFumbleRecoveries: 0, blitzes: 0,
+  }
+}
+
+export function mapSportsDataIODefensiveStats(record: SportsDataIORecord): DefensiveStats {
+  const soloTackles = stat(record, 'SoloTackles')
+  const assistedTackles = stat(record, 'AssistedTackles')
+  return {
+    games: played(record) ? 1 : 0,
+    soloTackles,
+    assistedTackles,
+    tackles: soloTackles + assistedTackles,
+    sacks: stat(record, 'Sacks'),
+    sackYards: stat(record, 'SackYards'),
+    tacklesForLoss: stat(record, 'TacklesForLoss'),
+    tacklesForLossYards: stat(record, 'TacklesForLossYards'),
+    quarterbackHits: stat(record, 'QuarterbackHits', 'QBHits'),
+    quarterbackHurries: stat(record, 'QuarterbackHurries', 'QBHurries'),
+    quarterbackKnockdowns: stat(record, 'QuarterbackKnockdowns', 'QBKnockdowns'),
+    battedPasses: stat(record, 'BattedPasses'),
+    interceptions: stat(record, 'Interceptions'),
+    interceptionYards: stat(record, 'InterceptionReturnYards'),
+    interceptionReturnTouchdowns: stat(record, 'InterceptionReturnTouchdowns'),
+    interceptionReturns: stat(record, 'InterceptionReturns', 'Interceptions'),
+    passesDefended: stat(record, 'PassesDefended'),
+    defensiveTargets: stat(record, 'DefensiveTargets'),
+    defensiveCompletionsAllowed: stat(record, 'DefensiveCompletionsAllowed'),
+    forcedFumbles: stat(record, 'FumblesForced', 'ForcedFumbles'),
+    fumblesRecovered: stat(record, 'FumblesRecovered'),
+    fumbleRecoveryYards: stat(record, 'FumbleRecoveryYards'),
+    safeties: stat(record, 'Safeties'),
+    defensiveTouchdowns: stat(record, 'DefensiveTouchdowns'),
+    missedTackles: stat(record, 'MissedTackles'),
+    specialTeamsTackles: stat(record, 'SpecialTeamsSoloTackles'),
+    specialTeamsAssistedTackles: stat(record, 'SpecialTeamsAssistedTackles'),
+    blockedKicksPunts: stat(record, 'BlockedKicks') + stat(record, 'BlockedPunts'),
+    specialTeamsForcedFumbles: stat(record, 'SpecialTeamsFumblesForced'),
+    specialTeamsFumbleRecoveries: stat(record, 'SpecialTeamsFumblesRecovered'),
+    blitzes: stat(record, 'Blitzes'),
+  }
+}
+
+function playerAge(record: SportsDataIORecord) {
+  const age = sportsDataNumber(record.Age)
+  if (age !== null) return age
+  const birthDate = sportsDataText(record, 'BirthDate')
+  if (!birthDate) return null
+  const birth = new Date(birthDate)
+  if (!Number.isFinite(birth.getTime())) return null
+  const today = new Date()
+  return today.getFullYear() - birth.getFullYear() -
+    (today.getMonth() < birth.getMonth() || (today.getMonth() === birth.getMonth() && today.getDate() < birth.getDate()) ? 1 : 0)
+}
+
+export function mapSportsDataIOPlayer(
+  record: SportsDataIORecord,
+  stats: DefensiveStats = emptyDefensiveStats(),
+  weeklyStats: WeeklyPlayerStats[] = [],
+): NflPlayer | null {
+  const id = sportsDataText(record, 'PlayerID')
+  const name = sportsDataText(record, 'Name')
+    ?? [sportsDataText(record, 'FirstName'), sportsDataText(record, 'LastName')].filter(Boolean).join(' ')
+  const team = sportsDataText(record, 'Team')
+  const position = sportsDataText(record, 'Position')
+  const group: DefensivePositionGroup | null = getDefensivePositionGroup(position ?? undefined)
+  if (!id || !name || !team || !position || !group) return null
+
+  const weight = sportsDataNumber(record.Weight)
+  return {
+    id,
+    name,
+    team,
+    position,
+    group,
+    number: sportsDataNumber(record.Number),
+    injuryStatus: sportsDataText(record, 'InjuryStatus') ?? 'Healthy',
+    headshot: sportsDataText(record, 'PhotoUrl'),
+    height: sportsDataText(record, 'Height'),
+    weight,
+    age: playerAge(record),
+    college: sportsDataText(record, 'College'),
+    stats,
+    weeklyStats,
+  }
+}
+
+export async function fetchSportsDataIO(
+  path: string,
+  apiKey: string,
+  revalidate: number,
+): Promise<SportsDataIORecord[]> {
+  const response = await fetch(`https://api.sportsdata.io/v3/nfl/${path}`, {
+    headers: { 'Ocp-Apim-Subscription-Key': apiKey },
+    next: { revalidate },
+  })
+  if (!response.ok) throw new Error(`SportsDataIO ${path} returned ${response.status}`)
+
+  const payload: unknown = await response.json()
+  if (!Array.isArray(payload) || payload.some((record) => !record || typeof record !== 'object' || Array.isArray(record))) {
+    throw new Error(`SportsDataIO ${path} returned an unexpected response.`)
+  }
+  return payload as SportsDataIORecord[]
+}

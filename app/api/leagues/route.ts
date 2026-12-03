@@ -24,6 +24,8 @@ export async function GET() {
       teamLimit: leagues.teamLimit,
       memberId: leagueMembers.id,
       teamName: leagueMembers.teamName,
+      primaryColor: leagueMembers.primaryColor,
+      secondaryColor: leagueMembers.secondaryColor,
       role: leagueMembers.role,
     }).from(leagueMembers)
       .innerJoin(leagues, eq(leagueMembers.leagueId, leagues.id))
