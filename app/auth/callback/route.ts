@@ -22,10 +22,11 @@ export async function GET(request: NextRequest) {
       getAll() {
         return request.cookies.getAll()
       },
-      setAll(cookiesToSet) {
+      setAll(cookiesToSet, headers) {
         cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value))
         response = NextResponse.redirect(destination)
         cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options))
+        Object.entries(headers).forEach(([name, value]) => response.headers.set(name, value))
       },
     },
   })
@@ -34,7 +35,8 @@ export async function GET(request: NextRequest) {
   if (error) {
     console.error('Could not complete the Supabase authentication callback:', error)
     destination.searchParams.set('authError', 'callback')
-    return NextResponse.redirect(destination)
+    response.headers.set('Location', destination.toString())
+    return response
   }
   return response
 }

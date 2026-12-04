@@ -41,6 +41,8 @@ Apply the schema migrations to a new/empty Supabase project before starting the 
 psql "$DATABASE_URL" -f db/migrations/0001_league_core.sql
 psql "$DATABASE_URL" -f db/migrations/0002_team_branding.sql
 psql "$DATABASE_URL" -f db/migrations/0003_famous_mock_league_state.sql
+psql "$DATABASE_URL" -f db/migrations/0004_expand_supported_formations.sql
+psql "$DATABASE_URL" -f db/migrations/0005_revoke_client_table_access.sql
 ```
 
 When running `pnpm dev` without Supabase/database configuration, the app opens in local preview mode so you can work on the UI and try the demo draft. Preview changes are held only in browser memory and do not support real accounts, invitations, or shared leagues. Production continues to show the setup gate until the Supabase credentials and database are configured.
@@ -64,7 +66,7 @@ The migration does not modify or delete the Neon source. Keep Neon available and
    ```
 
    `famous_mock_league_state` has a Drizzle definition but was not present in the checked-in Neon migrations. If it exists in the source database, add `--table=famous_mock_league_state` to the data-only dump; if it does not, the new migration creates the empty table on Supabase.
-3. Apply migrations `0001` through `0003` to the new Supabase database. Confirm the FAMOUS tables are empty, then restore the archive without `--clean` or any drop/overwrite option:
+3. Apply migrations `0001` through `0005` to the new Supabase database. Confirm the FAMOUS tables are empty, then restore the archive without `--clean` or any drop/overwrite option:
 
    ```sh
    pg_restore --data-only --single-transaction --no-owner --no-acl \
