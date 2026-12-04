@@ -87,6 +87,16 @@ function mapSchedule(records: SportsDataIORecord[], season: number): NflSchedule
   })
 }
 
+function getStatsWeekLimit(records: SportsDataIORecord[], scheduleMaxWeek: number): number {
+  const latestScoredWeek = records.flatMap((record) => {
+    const week = sportsDataNumber(record.Week)
+    const homeScore = sportsDataNumber(record.HomeScore)
+    const awayScore = sportsDataNumber(record.AwayScore)
+    return week !== null && (homeScore !== null || awayScore !== null) ? [week] : []
+  }).reduce((latest, week) => Math.max(latest, week), 0)
+  return latestScoredWeek || Math.min(scheduleMaxWeek, 1)
+}
+
 export async function GET() {
   const apiKey = process.env.SPORTSDATAIO_API_KEY?.trim()
   if (!apiKey) {
@@ -97,19 +107,35 @@ export async function GET() {
 
   const season = 2026
   try {
-    const [playersResult, statsResult, scheduleResult] = await Promise.allSettled([
+    const [playersResult, scheduleResult] = await Promise.allSettled([
       fetchSportsDataIO('scores/json/PlayersByAvailable', apiKey, 86400),
-      fetchSportsDataIO(`stats/json/PlayerGameStatsBySeason/${season}REG`, apiKey, 21600),
       fetchSportsDataIO(`scores/json/Schedules/${season}REG`, apiKey, 21600),
     ])
     if (playersResult.status === 'rejected') throw playersResult.reason
 
-    const statsData = statsResult.status === 'fulfilled' ? buildPlayerStats(statsResult.value) : null
     const schedule = scheduleResult.status === 'fulfilled' ? mapSchedule(scheduleResult.value, season) : null
-    const statsError = statsResult.status === 'rejected' ? errorMessage(statsResult.reason) : null
     const scheduleError = scheduleResult.status === 'rejected' ? errorMessage(scheduleResult.reason) : null
-    if (statsError) console.error('Failed to load SportsDataIO weekly NFL stats:', statsError)
     if (scheduleError) console.error('Failed to load SportsDataIO NFL schedule:', scheduleError)
+
+    const scheduleMaxWeek = schedule?.reduce((latest, game) => Math.max(latest, game.week), 0) ?? 1
+    const statsWeekLimit = getStatsWeekLimit(
+      scheduleResult.status === 'fulfilled' ? scheduleResult.value : [],
+      scheduleMaxWeek,
+    )
+    const statsResults = await Promise.allSettled(
+      Array.from({ length: statsWeekLimit }, (_, index) =>
+        fetchSportsDataIO(`stats/json/PlayerGameStatsByWeek/${season}REG/${index + 1}`, apiKey, 21600),
+      ),
+    )
+    const weeklyStats = statsResults.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
+    const statsFailures = statsResults.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+    const statsError = statsFailures.length === statsResults.length && statsResults.length
+      ? errorMessage(statsFailures[0].reason)
+      : statsFailures.length
+        ? `${statsFailures.length} NFL stats week request(s) failed; available weeks were retained.`
+        : null
+    if (statsError) console.error('Failed to load SportsDataIO weekly NFL stats:', statsError)
+    const statsData = statsResults.length ? buildPlayerStats(weeklyStats) : null
 
     const players: NflPlayer[] = playersResult.value.flatMap((record) => {
       const id = sportsDataText(record, 'PlayerID')

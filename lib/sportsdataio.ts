@@ -132,11 +132,24 @@ export async function fetchSportsDataIO(
   apiKey: string,
   revalidate: number,
 ): Promise<SportsDataIORecord[]> {
-  const response = await fetch(`https://api.sportsdata.io/v3/nfl/${path}`, {
-    headers: { 'Ocp-Apim-Subscription-Key': apiKey },
-    next: { revalidate },
-  })
-  if (!response.ok) throw new Error(`SportsDataIO ${path} returned ${response.status}`)
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  let response: Response
+  try {
+    response = await fetch(`https://api.sportsdata.io/v3/nfl/${path}`, {
+      headers: { 'Ocp-Apim-Subscription-Key': apiKey },
+      next: { revalidate },
+      signal: controller.signal,
+    })
+  } finally {
+    clearTimeout(timeout)
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`SportsDataIO ${path} denied access for the current subscription`)
+    }
+    throw new Error(`SportsDataIO ${path} returned ${response.status}`)
+  }
 
   const payload: unknown = await response.json()
   if (!Array.isArray(payload) || payload.some((record) => !record || typeof record !== 'object' || Array.isArray(record))) {
