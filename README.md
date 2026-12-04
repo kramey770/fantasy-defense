@@ -24,25 +24,103 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 ## League setup
 
-The league application requires a Neon Auth instance and a PostgreSQL database:
+The league application uses Supabase Auth for accounts and Supabase PostgreSQL for persistent league data. Copy `.env.example` to `.env.local` and set:
 
 ```text
+NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
 DATABASE_URL=postgresql://...
-NEON_AUTH_BASE_URL=https://your-neon-auth-instance.neon.tech
-NEON_AUTH_COOKIE_SECRET=<random secret of at least 32 characters>
 SPORTSDATAIO_API_KEY=<your SportsDataIO NFL API key>
 ```
 
-Apply the league migrations before starting the application:
+Find the project URL under **Project Settings → API** and the publishable key under **Project Settings → API Keys** in the Supabase dashboard. Find the PostgreSQL URI under **Connect** in the dashboard. Use a server-only database URI (the session pooler is suitable for server runtimes); never prefix or otherwise expose it to the browser. The Supabase URL and publishable key are public client configuration, not database credentials. Configure the Supabase Auth site URL for your deployed app and allow the `/auth/callback` redirect path.
+
+Apply the schema migrations to a new/empty Supabase project before starting the application:
 
 ```sh
 psql "$DATABASE_URL" -f db/migrations/0001_league_core.sql
 psql "$DATABASE_URL" -f db/migrations/0002_team_branding.sql
+psql "$DATABASE_URL" -f db/migrations/0003_famous_mock_league_state.sql
 ```
 
-When running `pnpm dev` without those credentials, the app opens in a local preview mode so you can work on the UI and try the demo draft. Preview changes are held only in browser memory and do not support real accounts, invitations, or shared leagues. The setup gate remains enabled in production; configure Neon before deploying the account-backed league experience.
+When running `pnpm dev` without Supabase/database configuration, the app opens in local preview mode so you can work on the UI and try the demo draft. Preview changes are held only in browser memory and do not support real accounts, invitations, or shared leagues. Production continues to show the setup gate until the Supabase credentials and database are configured.
 
-Neon Auth provides account sessions. League creation, membership, drafting, roster changes, invitations, and matchup results are stored in PostgreSQL. Invite links expire after seven days and remain usable only while the league has open spots. Weekly drafts are snake drafts; each team receives 14 picks, then the commissioner advances to the next week. Prior picks, rosters, matchup scores, and standings remain in the database.
+Supabase Auth provides persistent cookie-based sessions. League creation, membership, drafting, roster changes, invitations, and matchup results continue to use Drizzle and are stored in PostgreSQL. Invite links expire after seven days and remain usable only while the league has open spots. Weekly drafts are snake drafts; each team receives 14 picks, then the commissioner advances to the next week. Prior picks, rosters, matchup scores, and standings remain in the database.
+
+### Safely moving data from Neon
+
+The migration does not modify or delete the Neon source. Keep Neon available and retain a full backup until the Supabase cutover has been checked and accepted. Do not point production at the new database until the import, identity mapping, and application checks are complete.
+
+1. Create a new Supabase project and use its PostgreSQL connection URI as `SUPABASE_MIGRATION_DATABASE_URL` for the one-time transfer. Keep the existing Neon URI in `NEON_DATABASE_URL`; do not commit either value or put them in a `NEXT_PUBLIC_*` variable.
+2. Save an independent full Neon backup, then create a data-only archive of the FAMOUS tables:
+
+   ```sh
+   pg_dump --format=custom "$NEON_DATABASE_URL" --file=neon-full-backup.dump
+   pg_dump --format=custom --data-only --schema=public \
+     --table=leagues --table=league_members --table=league_invites \
+     --table=league_draft_picks --table=league_roster_entries \
+     --table=league_matchups \
+     "$NEON_DATABASE_URL" --file=famous-data.dump
+   ```
+
+   `famous_mock_league_state` has a Drizzle definition but was not present in the checked-in Neon migrations. If it exists in the source database, add `--table=famous_mock_league_state` to the data-only dump; if it does not, the new migration creates the empty table on Supabase.
+3. Apply migrations `0001` through `0003` to the new Supabase database. Confirm the FAMOUS tables are empty, then restore the archive without `--clean` or any drop/overwrite option:
+
+   ```sh
+   pg_restore --data-only --single-transaction --no-owner --no-acl \
+     --exit-on-error --dbname="$SUPABASE_MIGRATION_DATABASE_URL" famous-data.dump
+   ```
+
+   The import is one transaction and fails rather than overwriting duplicate records. Use a fresh project or otherwise ensure the destination FAMOUS tables are empty first.
+4. Neon Auth IDs are not Supabase Auth IDs. Create/invite users in Supabase and verify each account's email before associating it with a prior Neon account. Supabase user UUIDs can be read from **Authentication → Users** or, using a privileged database connection, `auth.users`. In one database session, create a temporary old-to-new mapping and populate every referenced user:
+
+   ```sql
+   BEGIN;
+   CREATE TEMP TABLE famous_auth_identity_map (
+     old_user_id text PRIMARY KEY,
+     supabase_user_id uuid NOT NULL UNIQUE
+   ) ON COMMIT DROP;
+
+   -- Replace with one row per old Neon ID, matched to a verified Supabase account.
+   INSERT INTO famous_auth_identity_map (old_user_id, supabase_user_id)
+   VALUES ('<old-neon-user-id>', '<supabase-auth-user-uuid>');
+
+   DO $$
+   BEGIN
+     IF EXISTS (
+       SELECT 1
+       FROM (
+         SELECT user_id AS old_user_id FROM league_members
+         UNION SELECT commissioner_id FROM leagues
+         UNION SELECT created_by FROM league_invites
+       ) referenced_users
+       LEFT JOIN famous_auth_identity_map mapped USING (old_user_id)
+       WHERE mapped.old_user_id IS NULL
+     ) THEN
+       RAISE EXCEPTION 'Identity mapping is incomplete; no user IDs were changed';
+     END IF;
+     IF EXISTS (
+       SELECT 1 FROM famous_auth_identity_map m
+       LEFT JOIN auth.users u ON u.id = m.supabase_user_id
+       WHERE u.id IS NULL
+     ) THEN
+       RAISE EXCEPTION 'A mapped Supabase user does not exist; no user IDs were changed';
+     END IF;
+   END $$;
+
+   UPDATE leagues l SET commissioner_id = m.supabase_user_id::text
+   FROM famous_auth_identity_map m WHERE l.commissioner_id = m.old_user_id;
+   UPDATE league_members l SET user_id = m.supabase_user_id::text
+   FROM famous_auth_identity_map m WHERE l.user_id = m.old_user_id;
+   UPDATE league_invites l SET created_by = m.supabase_user_id::text
+   FROM famous_auth_identity_map m WHERE l.created_by = m.old_user_id;
+   COMMIT;
+   ```
+
+   Use verified account ownership, not display names, as the basis for identity matching. Do not run with the illustrative row unchanged. If identities cannot be securely matched, leave those records unmapped and resolve them before cutover.
+5. Compare source/destination row counts for every imported FAMOUS table, verify commissioner/member/invitation IDs against the identity map, and exercise league creation, joining, invites, draft/roster writes, and matchup finalization against the Supabase project. Then update production `DATABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. Retain the Neon database and backup as rollback sources; this application does not issue Neon writes after cutover.
+
+Passwords and active Neon sessions are not transferred by the database data import. Users must sign up or complete Supabase's email confirmation/password recovery before using the migrated FAMOUS records.
 
 Player projections are estimates based on the last three available weekly IDP scores, falling back to season points per game. Final matchup results are finalized by the commissioner after the NFL data feed reports that the fantasy week is complete. Player bios, weekly defensive stats, and schedules come from SportsDataIO's NFL API. Set `SPORTSDATAIO_API_KEY` in `.env.local` for local development and in your hosting provider's server-side environment settings; the key is sent only from the server and is not exposed to the browser. Confirm that your SportsDataIO subscription includes NFL API access before testing: SportsDataIO's API documentation currently says its free trial only provides UEFA Champions League access, so NFL API calls may be rejected for trial keys. This app does not currently have a live or licensed projection feed.
 

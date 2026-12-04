@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import useSWR, { mutate } from 'swr'
-import { authClient } from '@/lib/auth/client'
+import { createClient } from '@/lib/auth/client'
 import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Pencil, Search, Settings2, Shield, UserRound, Users, X } from 'lucide-react'
 import { defensiveStatCatalog } from '@/lib/defensive-stat-catalog'
 import { IDP_SCORING_RULES } from '@/lib/league/scoring'
@@ -467,6 +467,16 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
     try { await runAction(action) } catch (error) { setMessage(error instanceof Error ? error.message : 'League update failed.') }
   }
 
+  async function signOut() {
+    try {
+      const { error } = await createClient().auth.signOut()
+      if (error) throw error
+      window.location.assign('/')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not sign out.')
+    }
+  }
+
   async function managedRequest(url: string, method: 'POST' | 'PATCH', body: Record<string, unknown>) {
     setMessage('')
     const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -861,7 +871,7 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
 
   if (leagueError && !activeLeagueId) return <main className="app-error"><h1>League unavailable</h1><p>{leagueError.message}. Reload the page to try again.</p></main>
 
-  return <main className="famous-app"><header className="top-navigation"><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span></div><div className="active-league-mark"><span>F</span><span><small>{demoMode ? 'PREVIEW MODE' : 'ACTIVE LEAGUE'}</small><strong>{demoMode ? 'Local demo' : managedLeague?.league.name ?? 'No league selected'}</strong></span></div><nav className="primary-navigation" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={16} /><span>{label}</span>{id === 'draft' && managedLeague?.league.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="topbar-actions"><div className="header-profile"><span className="profile-avatar">{user.name.charAt(0).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span></div><button className="settings-button" onClick={() => setView('lm-tools')} aria-label="Open scoring settings" title="Scoring settings"><Settings2 size={18} /></button>{!demoMode && <button className="sign-out-button" onClick={async () => { await authClient.signOut(); window.location.assign('/') }}>Sign out</button>}</div></header>
+  return <main className="famous-app"><header className="top-navigation"><div className="brand-lockup"><img src="/famous-pirate.png" alt="Famous pirate mascot" /><span>FAMOUS<small>WEEKLY IDP</small></span></div><div className="active-league-mark"><span>F</span><span><small>{demoMode ? 'PREVIEW MODE' : 'ACTIVE LEAGUE'}</small><strong>{demoMode ? 'Local demo' : managedLeague?.league.name ?? 'No league selected'}</strong></span></div><nav className="primary-navigation" aria-label="Primary navigation">{navItems.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-button ${view === id ? 'nav-button-active' : ''}`} onClick={() => setView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={16} /><span>{label}</span>{id === 'draft' && managedLeague?.league.draftStatus === 'active' && <span className="nav-live-dot" />}</button>)}</nav><div className="topbar-actions"><div className="header-profile"><span className="profile-avatar">{user.name.charAt(0).toUpperCase()}</span><span><strong>{user.name}</strong><small>{user.email}</small></span></div><button className="settings-button" onClick={() => setView('lm-tools')} aria-label="Open scoring settings" title="Scoring settings"><Settings2 size={18} /></button>{!demoMode && <button className="sign-out-button" onClick={signOut}>Sign out</button>}</div></header>
     <div className="main-content-inner">{demoMode && <div className="notice-banner" role="status"><Shield size={18} /><span><strong>Local preview mode</strong><small>Demo league changes last only for this browser session. Accounts, invitations, and shared leagues need database setup.</small></span></div>}{headerContent()}{message && <div className="inline-alert" role="alert">{message}</div>}{renderCurrentView()}<footer className="app-footer"><span>Player data: SportsDataIO NFL API</span><span>Player bios, stats, and schedule use your API subscription</span></footer></div>
     {currentProfile && <div className="profile-backdrop" onClick={() => setProfile(null)}><div className="profile-dialog-wrap" onClick={(event) => event.stopPropagation()}><PlayerProfile player={currentProfile} positionRank={positionRanks.get(currentProfile.id) ?? null} matchup={matchupForPlayer(currentProfile)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} season={playerData?.season ?? league?.season ?? 2026} statsThrough={playerData?.statsThrough ?? 'No weekly statistics available'} onClose={() => setProfile(null)} /></div></div>}
     {leagueLoading && <div className="sync-indicator" aria-live="polite"><span className="loading-pulse" /> Syncing league</div>}

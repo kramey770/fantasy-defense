@@ -1,26 +1,55 @@
 'use client'
 
 import { useState, type FormEvent } from 'react'
-import { authClient } from '@/lib/auth/client'
+import { createClient } from '@/lib/auth/client'
 
-export default function AuthGate({ configured, redirectTo = '/' }: { configured: boolean; redirectTo?: string }) {
-  const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in')
+type AuthMode = 'sign-in' | 'sign-up' | 'forgot-password'
+
+export default function AuthGate({
+  configured,
+  redirectTo = '/',
+  initialError = '',
+}: {
+  configured: boolean
+  redirectTo?: string
+  initialError?: string
+}) {
+  const [mode, setMode] = useState<AuthMode>('sign-in')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
+  const [status, setStatus] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
+    setStatus('')
     setIsSubmitting(true)
     try {
-      const result = mode === 'sign-up'
-        ? await authClient.signUp.email({ email, password, name })
-        : await authClient.signIn.email({ email, password })
-      if (result.error) {
-        setError(result.error.message ?? 'Authentication failed.')
+      const supabase = createClient()
+      if (mode === 'forgot-password') {
+        const callbackUrl = new URL('/auth/callback', window.location.origin)
+        callbackUrl.searchParams.set('next', '/reset-password')
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: callbackUrl.toString() })
+        if (resetError) throw resetError
+        setStatus('If an account exists for this email, a password reset link is on its way.')
+        return
+      }
+
+      const callbackUrl = new URL('/auth/callback', window.location.origin)
+      callbackUrl.searchParams.set('next', redirectTo)
+      const { data, error: authError } = mode === 'sign-up'
+        ? await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { name }, emailRedirectTo: callbackUrl.toString() },
+        })
+        : await supabase.auth.signInWithPassword({ email, password })
+      if (authError) throw authError
+      if (mode === 'sign-up' && !data.session) {
+        setStatus('Check your email to confirm your account, then use the link to finish signing in.')
         return
       }
       window.location.assign(redirectTo)
@@ -31,20 +60,31 @@ export default function AuthGate({ configured, redirectTo = '/' }: { configured:
     }
   }
 
+  const isForgotPassword = mode === 'forgot-password'
+
   return <main className="auth-page"><section className="auth-card">
     <img className="auth-mascot" src="/famous-pirate.png" alt="" />
     <div className="eyebrow">FAMOUS · WEEKLY IDP</div>
-    <h1>{configured ? mode === 'sign-in' ? 'Welcome back' : 'Create your account' : 'League setup required'}</h1>
-    {!configured ? <p>Set <code>NEON_AUTH_BASE_URL</code>, <code>NEON_AUTH_COOKIE_SECRET</code> (32+ characters), and <code>DATABASE_URL</code> to enable secure, persistent leagues.</p> : <>
-      <p>Sign in to manage your team and join fantasy leagues.</p>
+    <h1>{!configured ? 'League setup required' : isForgotPassword ? 'Reset your password' : mode === 'sign-in' ? 'Welcome back' : 'Create your account'}</h1>
+    {!configured ? <>
+      <p>Set <code>NEXT_PUBLIC_SUPABASE_URL</code>, <code>NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code>, and <code>DATABASE_URL</code> to enable secure, persistent leagues.</p>
+      {error && <p className="auth-error" role="alert">{error}</p>}
+    </> : <>
+      <p>{isForgotPassword ? 'Enter your email and we’ll send a password reset link.' : 'Sign in to manage your team and join fantasy leagues.'}</p>
       <form className="auth-form" onSubmit={submit}>
         {mode === 'sign-up' && <label>Display name<input autoComplete="name" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></label>}
         <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-        <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {!isForgotPassword && <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} /></label>}
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <button className="button-primary" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Working…' : mode === 'sign-up' ? 'Create account' : 'Sign in'}</button>
+        {status && <p role="status">{status}</p>}
+        <button className="button-primary" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Working…' : isForgotPassword ? 'Send reset link' : mode === 'sign-up' ? 'Create account' : 'Sign in'}</button>
       </form>
-      <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setMode((current) => current === 'sign-in' ? 'sign-up' : 'sign-in') }}>{mode === 'sign-in' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}</button>
+      {isForgotPassword
+        ? <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode('sign-in') }}>Back to sign in</button>
+        : <>
+          {mode === 'sign-in' && <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode('forgot-password') }}>Forgot password?</button>}
+          <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode((current) => current === 'sign-in' ? 'sign-up' : 'sign-in') }}>{mode === 'sign-in' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}</button>
+        </>}
     </>}
   </section></main>
 }

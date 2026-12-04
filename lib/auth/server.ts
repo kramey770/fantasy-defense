@@ -1,16 +1,30 @@
-import { createNeonAuth } from '@neon/auth/next/server'
+import { createServerClient } from '@supabase/ssr'
+import { cookies } from 'next/headers'
 
-const authBaseUrl = process.env.NEON_AUTH_BASE_URL
-const authCookieSecret = process.env.NEON_AUTH_COOKIE_SECRET
-
-export function isNeonAuthConfigured() {
-  return Boolean(authBaseUrl && authCookieSecret && authCookieSecret.length >= 32)
+export function isSupabaseAuthConfigured() {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
 }
 
-export function getNeonAuth() {
-  if (!isNeonAuthConfigured() || !authBaseUrl || !authCookieSecret) return null
-  return createNeonAuth({
-    baseUrl: authBaseUrl,
-    cookies: { secret: authCookieSecret, sessionDataTtl: 300 },
+export async function createClient() {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  if (!supabaseUrl || !publishableKey) {
+    throw new Error('Supabase authentication is not configured.')
+  }
+
+  const cookieStore = await cookies()
+  return createServerClient(supabaseUrl, publishableKey, {
+    cookies: {
+      getAll() {
+        return cookieStore.getAll()
+      },
+      setAll(cookiesToSet) {
+        try {
+          cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options))
+        } catch {
+          // Server Components cannot write cookies; proxy.ts refreshes sessions before rendering.
+        }
+      },
+    },
   })
 }
