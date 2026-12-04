@@ -21,11 +21,14 @@ export default function AuthGate({
   const [error, setError] = useState(initialError)
   const [status, setStatus] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [canResendConfirmation, setCanResendConfirmation] = useState(false)
+  const [isResendingConfirmation, setIsResendingConfirmation] = useState(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
     setStatus('')
+    setCanResendConfirmation(false)
     setIsSubmitting(true)
     try {
       const supabase = createClient()
@@ -50,6 +53,7 @@ export default function AuthGate({
       if (authError) throw authError
       if (mode === 'sign-up' && !data.session) {
         setStatus('Check your email to confirm your account, then use the link to finish signing in.')
+        setCanResendConfirmation(true)
         return
       }
       window.location.assign(redirectTo)
@@ -57,6 +61,27 @@ export default function AuthGate({
       setError(requestError instanceof Error ? requestError.message : 'Authentication failed.')
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  async function resendConfirmation() {
+    setError('')
+    setStatus('')
+    setIsResendingConfirmation(true)
+    try {
+      const callbackUrl = new URL('/auth/callback', window.location.origin)
+      callbackUrl.searchParams.set('next', redirectTo)
+      const { error: resendError } = await createClient().auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: callbackUrl.toString() },
+      })
+      if (resendError) throw resendError
+      setStatus('Supabase accepted the resend request. Check your inbox and spam folder; if no email arrives, check the project’s SMTP settings and Auth logs.')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not resend the confirmation email.')
+    } finally {
+      setIsResendingConfirmation(false)
     }
   }
 
@@ -79,11 +104,12 @@ export default function AuthGate({
         {status && <p role="status">{status}</p>}
         <button className="button-primary" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Working…' : isForgotPassword ? 'Send reset link' : mode === 'sign-up' ? 'Create account' : 'Sign in'}</button>
       </form>
+      {canResendConfirmation && <button className="auth-mode-toggle" type="button" onClick={resendConfirmation} disabled={isResendingConfirmation}>{isResendingConfirmation ? 'Sending…' : 'Resend verification email'}</button>}
       {isForgotPassword
-        ? <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode('sign-in') }}>Back to sign in</button>
+        ? <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setCanResendConfirmation(false); setMode('sign-in') }}>Back to sign in</button>
         : <>
-          {mode === 'sign-in' && <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode('forgot-password') }}>Forgot password?</button>}
-          <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setMode((current) => current === 'sign-in' ? 'sign-up' : 'sign-in') }}>{mode === 'sign-in' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}</button>
+          {mode === 'sign-in' && <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setCanResendConfirmation(false); setMode('forgot-password') }}>Forgot password?</button>}
+          <button className="auth-mode-toggle" type="button" onClick={() => { setError(''); setStatus(''); setCanResendConfirmation(false); setMode((current) => current === 'sign-in' ? 'sign-up' : 'sign-in') }}>{mode === 'sign-in' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}</button>
         </>}
     </>}
   </section></main>

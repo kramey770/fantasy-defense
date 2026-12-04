@@ -1,19 +1,17 @@
 import { createServerClient } from '@supabase/ssr'
 import { cookies } from 'next/headers'
+import { getSupabaseAuthConfig } from './config'
 
 export function isSupabaseAuthConfigured() {
-  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
+  return getSupabaseAuthConfig() !== null
 }
 
 export async function createClient() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  if (!supabaseUrl || !publishableKey) {
-    throw new Error('Supabase authentication is not configured.')
-  }
+  const config = getSupabaseAuthConfig()
+  if (!config) throw new Error('Supabase authentication is not configured.')
 
   const cookieStore = await cookies()
-  return createServerClient(supabaseUrl, publishableKey, {
+  return createServerClient(config.supabaseUrl, config.publishableKey, {
     cookies: {
       getAll() {
         return cookieStore.getAll()

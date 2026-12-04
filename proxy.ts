@@ -1,13 +1,13 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { getSupabaseAuthConfig } from '@/lib/auth/config'
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request })
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  if (!supabaseUrl || !publishableKey) return response
+  const config = getSupabaseAuthConfig()
+  if (!config) return response
 
-  const supabase = createServerClient(supabaseUrl, publishableKey, {
+  const supabase = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookies: {
       getAll() {
         return request.cookies.getAll()

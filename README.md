@@ -33,7 +33,9 @@ DATABASE_URL=postgresql://...
 SPORTSDATAIO_API_KEY=<your SportsDataIO NFL API key>
 ```
 
-Find the project URL under **Project Settings → API** and the publishable key under **Project Settings → API Keys** in the Supabase dashboard. Find the PostgreSQL URI under **Connect** in the dashboard. Use a server-only database URI (the session pooler is suitable for server runtimes); never prefix or otherwise expose it to the browser. The Supabase URL and publishable key are public client configuration, not database credentials. Configure the Supabase Auth site URL for your deployed app and allow the `/auth/callback` redirect path.
+Find the project URL under **Project Settings → API** and the publishable key under **Project Settings → API Keys** in the Supabase dashboard. Use the project URL root for `NEXT_PUBLIC_SUPABASE_URL`, not an API endpoint such as `/rest/v1`. Find the PostgreSQL URI under **Connect** in the dashboard. Use a server-only database URI (the session pooler is suitable for server runtimes); never prefix or otherwise expose it to the browser. The Supabase URL and publishable key are public client configuration, not database credentials. In **Authentication → URL Configuration**, set the Site URL to the deployed app origin and add the app's `/auth/callback` URL to Redirect URLs. For a Codespace, also allow its forwarded app URL (for example, `https://<codespace-name>-3000.app.github.dev/**`); Codespace URLs change when a new Codespace is created.
+
+For reliable verification-email delivery, configure a custom SMTP provider under **Authentication → SMTP Settings** and review **Authentication → Logs** for delivery errors or rate limits. A successful signup/resend API response means Supabase accepted the request; it does not guarantee delivery to the inbox.
 
 Apply the schema migrations to a new/empty Supabase project before starting the application:
 

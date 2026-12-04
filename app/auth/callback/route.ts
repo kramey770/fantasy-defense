@@ -1,23 +1,32 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { getSupabaseAuthConfig } from '@/lib/auth/config'
+
+const otpTypes = ['email', 'email_change', 'invite', 'magiclink', 'recovery', 'signup'] as const
+type CallbackOtpType = typeof otpTypes[number]
 
 function safeNextPath(value: string | null) {
   return value?.startsWith('/') && !value.startsWith('//') ? value : '/'
 }
 
+function isCallbackOtpType(value: string | null): value is CallbackOtpType {
+  return value !== null && otpTypes.some((type) => type === value)
+}
+
 export async function GET(request: NextRequest) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const publishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  const config = getSupabaseAuthConfig()
   const nextPath = safeNextPath(request.nextUrl.searchParams.get('next'))
   const destination = new URL(nextPath, request.url)
   const code = request.nextUrl.searchParams.get('code')
-  if (!supabaseUrl || !publishableKey || !code) {
+  const tokenHash = request.nextUrl.searchParams.get('token_hash')
+  const otpType = request.nextUrl.searchParams.get('type')
+  if (!config) {
     destination.searchParams.set('authError', 'callback')
     return NextResponse.redirect(destination)
   }
 
   let response = NextResponse.redirect(destination)
-  const supabase = createServerClient(supabaseUrl, publishableKey, {
+  const supabase = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookies: {
       getAll() {
         return request.cookies.getAll()
@@ -31,7 +40,17 @@ export async function GET(request: NextRequest) {
     },
   })
 
-  const { error } = await supabase.auth.exchangeCodeForSession(code)
+  let error
+  if (code) {
+    const result = await supabase.auth.exchangeCodeForSession(code)
+    error = result.error
+  } else if (tokenHash && isCallbackOtpType(otpType)) {
+    const result = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: otpType })
+    error = result.error
+  } else {
+    destination.searchParams.set('authError', 'callback')
+    return NextResponse.redirect(destination)
+  }
   if (error) {
     console.error('Could not complete the Supabase authentication callback:', error)
     destination.searchParams.set('authError', 'callback')
