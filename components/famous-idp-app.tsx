@@ -1,15 +1,17 @@
 'use client'
 
-import { useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import useSWR, { mutate } from 'swr'
 import { createClient } from '@/lib/auth/client'
-import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, Pencil, Search, Settings2, Shield, UserRound, Users, X } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, ImagePlus, Pencil, Palette, Search, Settings2, Shield, Trash2, Upload, UserRound, Users, X } from 'lucide-react'
 import { defensiveStatCatalog } from '@/lib/defensive-stat-catalog'
 import { IDP_SCORING_RULES } from '@/lib/league/scoring'
 import { NFL_TEAMS, getNflTeam } from '@/lib/nfl-teams'
 import { applyLeagueAction, compatibleSlot, createInitialLeague, DEFAULT_FORMATION, ROSTER_LIMIT, STARTER_SLOTS, getNextPickTeam, getStarterSlots } from '@/lib/league/state'
 import { calculateIdpPoints } from '@/lib/league/matchups'
 import type { DefensiveFormation, DefensiveStats, LeagueAction, LeagueState, MockTeam, NflMatchupData, NflPlayer, NflTeamMatchup, RosterEntry } from '@/lib/league/types'
+import { PlayerPhoto } from '@/components/player-photo'
+import { DEFAULT_TEAM_CUSTOMIZATION, isTeamHexColor, TEAM_IMAGE_BUCKET, TEAM_IMAGE_MAX_BYTES, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
 
 type View = 'team' | 'draft' | 'players' | 'league' | 'teams' | 'lm-tools'
 type LeagueSnapshot = LeagueState & { revision: number }
@@ -17,10 +19,13 @@ type LeagueDirectoryResponse = { leagues: { leagueId: string; name: string; seas
 type PersistedRosterEntry = { memberId: string; playerId: string; slot: string | null; player: NflPlayer }
 type PersistedPick = { memberId: string; number: number; round: number; player: NflPlayer }
 type ManagedMember = { id: string; displayName: string; teamName: string; primaryColor: string; secondaryColor: string; role: string; formation: DefensiveFormation; wins: number; losses: number; ties: number; pointsFor: number; pointsAgainst: number; roster: PersistedRosterEntry[]; picks: PersistedPick[] }
-type TeamSettingsDraft = { displayName: string; teamName: string; formation: DefensiveFormation; primaryColor: string; secondaryColor: string }
+type TeamSettingsDraft = TeamCustomization & { displayName: string; teamName: string; formation: DefensiveFormation; imageFile: File | null; imagePreviewUrl: string | null }
+type TeamCustomizationSection = 'identity' | 'colors' | 'image' | 'featured'
+type TeamImageDraft = Pick<TeamSettingsDraft, 'teamImagePath' | 'imageFile'>
 type TeamStyle = CSSProperties & {
   '--team-primary': string
   '--team-secondary': string
+  '--team-accent': string
   '--team-primary-contrast': string
   '--team-secondary-contrast': string
 }
@@ -32,6 +37,7 @@ type ManagedLeagueDetails = {
   currentMemberId: string
   currentMemberRole: string
   formation: DefensiveFormation
+  customization: TeamCustomization
   matchups: { id: string; week: number; homeMemberId: string; awayMemberId: string; homePoints: number; awayPoints: number; isFinal: boolean }[]
 }
 type PlayerResponse = {
@@ -106,9 +112,10 @@ function ScoringRulesPanel({ compact = false }: { compact?: boolean }) {
 
 function teamScore(roster: RosterEntry[]) { return roster.reduce((sum, entry) => sum + points(entry.player.stats), 0) }
 
-function teamColorStyle(primaryColor?: string, secondaryColor?: string): TeamStyle {
+function teamColorStyle(primaryColor?: string, secondaryColor?: string, accentColor?: string): TeamStyle {
   const primary = /^#[\da-f]{6}$/i.test(primaryColor ?? '') ? primaryColor ?? DEFAULT_TEAM_PRIMARY_COLOR : DEFAULT_TEAM_PRIMARY_COLOR
   const secondary = /^#[\da-f]{6}$/i.test(secondaryColor ?? '') ? secondaryColor ?? DEFAULT_TEAM_SECONDARY_COLOR : DEFAULT_TEAM_SECONDARY_COLOR
+  const accent = /^#[\da-f]{6}$/i.test(accentColor ?? '') ? accentColor ?? DEFAULT_TEAM_CUSTOMIZATION.accentColor : DEFAULT_TEAM_CUSTOMIZATION.accentColor
   const contrast = (color: string) => {
     const channels = [1, 3, 5].map((index) => Number.parseInt(color.slice(index, index + 2), 16) / 255)
     const luminance = channels
@@ -119,9 +126,48 @@ function teamColorStyle(primaryColor?: string, secondaryColor?: string): TeamSty
   return {
     '--team-primary': primary,
     '--team-secondary': secondary,
+    '--team-accent': accent,
     '--team-primary-contrast': contrast(primary),
     '--team-secondary-contrast': contrast(secondary),
   }
+}
+
+const TEAM_COLOR_PRESETS = [
+  { name: 'FAMOUS Classic', colors: ['#1769ff', '#ffd43b', '#e85d3f'] },
+  { name: 'Midnight & Ice', colors: ['#14213d', '#a8dadc', '#f4a261'] },
+  { name: 'Forest & Gold', colors: ['#176b4d', '#f4c95d', '#ec6a4b'] },
+] as const
+
+function getTeamImageUrl(path: string | null) {
+  return path
+    ? createClient().storage.from(TEAM_IMAGE_BUCKET).getPublicUrl(path).data.publicUrl
+    : '/team-helmet.svg'
+}
+
+function FaceOfTeamShowcase({ playerIds, roster, onOpen }: { playerIds: (string | null)[]; roster: RosterEntry[]; onOpen: (player: NflPlayer) => void }) {
+  const slots = [
+    { title: 'FACE OF THE FRANCHISE', id: playerIds[0], featured: true },
+    { title: 'SECOND FEATURED PLAYER', id: playerIds[1], featured: false },
+    { title: 'THIRD FEATURED PLAYER', id: playerIds[2], featured: false },
+  ]
+  const renderPlayerCard = ({ title, id, featured }: typeof slots[number]) => {
+    const player = id ? roster.find((entry) => entry.player.id === id)?.player : undefined
+    return <article className={`featured-player-card ${featured ? 'featured-player-primary' : 'featured-player-secondary'}`} key={title}>
+      <span className="featured-player-label">{title}</span>
+      {player ? <button type="button" className="featured-player-profile" onClick={() => onOpen(player)}>
+        <PlayerPhoto player={player} large variant="no-background" />
+        <span><strong>{player.name}</strong><small>{player.position} · {player.team}</small></span>
+        <ArrowRight size={15} aria-hidden="true" />
+      </button> : <div className="featured-player-empty">
+        <UserRound size={featured ? 29 : 23} aria-hidden="true" />
+        <span>{id ? 'This player is no longer on your roster.' : 'Choose a roster player in Edit Team.'}</span>
+      </div>}
+    </article>
+  }
+  return <section className="panel face-of-team-panel" aria-label="Face of the team">
+    <div className="section-heading"><div><span className="eyebrow">YOUR FRANCHISE ICONS</span><h2>Face of the Team</h2></div><span className="data-pill">3 FEATURED SPOTS</span></div>
+    <div className="featured-player-showcase">{renderPlayerCard(slots[0])}<div className="featured-player-support">{renderPlayerCard(slots[1])}{renderPlayerCard(slots[2])}</div></div>
+  </section>
 }
 
 function TeamNameTag({ name, primaryColor, secondaryColor }: { name: string; primaryColor?: string; secondaryColor?: string }) {
@@ -176,13 +222,6 @@ function TeamLogo({ team, large = false }: { team: string; large?: boolean }) {
   </span>
 }
 
-function PlayerPhoto({ player, large = false }: { player: NflPlayer; large?: boolean }) {
-  return <span className={`player-photo ${large ? 'player-photo-large' : ''}`}>
-    <UserRound className="player-photo-fallback" size={large ? 25 : 16} aria-hidden="true" />
-    {player.headshot && <img src={player.headshot} alt={`${player.name} player portrait`} loading="lazy" onError={(event) => { event.currentTarget.style.opacity = '0' }} />}
-  </span>
-}
-
 function PlayerButton({ player, onOpen }: { player: NflPlayer; onOpen: (player: NflPlayer) => void }) {
   return <button className="player-name-button" onClick={() => onOpen(player)}>{player.name}</button>
 }
@@ -196,7 +235,7 @@ function PlayerProfile({ player, positionRank, matchup, matchupError, statsError
   const weeks = player.weeklyStats ?? []
   return <section className="profile-page" role="dialog" aria-modal="true" aria-labelledby="profile-title">
     <div className="profile-toolbar"><button className="icon-control" onClick={onClose} aria-label="Close player profile"><ArrowLeft size={19} /></button><span>PLAYER PROFILE</span><button className="icon-control" onClick={onClose} aria-label="Close profile"><X size={19} /></button></div>
-    <div className="profile-hero"><div className="profile-player-art"><PlayerPhoto player={player} large /><TeamLogo team={player.team} large /></div><div className="profile-identity"><span className="eyebrow">{team?.name ?? player.team} · {player.position}</span><h1 id="profile-title">{player.name}</h1><p>{season} regular season · defensive statistics</p><div className="profile-tags"><span>{player.position}</span><span>#{player.number ?? '—'}</span><span>{player.injuryStatus}</span></div></div></div>
+    <div className="profile-hero"><div className="profile-player-art"><PlayerPhoto player={player} large variant="no-background" /><TeamLogo team={player.team} large /></div><div className="profile-identity"><span className="eyebrow">{team?.name ?? player.team} · {player.position}</span><h1 id="profile-title">{player.name}</h1><p>{season} regular season · defensive statistics</p><div className="profile-tags"><span>{player.position}</span><span>#{player.number ?? '—'}</span><span>{player.injuryStatus}</span></div></div></div>
     <dl className="profile-bio-strip"><div><dt>Team</dt><dd>{team?.name ?? player.team}</dd></div><div><dt>Position</dt><dd>{player.position} · {player.group}</dd></div><div><dt>Number</dt><dd>{player.number ? `#${player.number}` : '—'}</dd></div><div><dt>Height</dt><dd>{displayHeight(player.height)}</dd></div><div><dt>Weight</dt><dd>{player.weight ? `${player.weight} lb` : '—'}</dd></div><div><dt>Age</dt><dd>{player.age ?? '—'}</dd></div><div><dt>College</dt><dd>{player.college ?? '—'}</dd></div><div><dt>Season IDP rank</dt><dd>{positionRank ? `#${positionRank.rank} of ${positionRank.total}` : '—'}</dd></div></dl>
     <ScoringRulesPanel compact />
     <div className="profile-tabs" role="tablist" aria-label="Player profile sections">
@@ -360,6 +399,14 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
   const [teamSettingsDraft, setTeamSettingsDraft] = useState<TeamSettingsDraft | null>(null)
   const [teamSettingsBusy, setTeamSettingsBusy] = useState(false)
   const [teamSettingsError, setTeamSettingsError] = useState('')
+  const [teamSettingsSection, setTeamSettingsSection] = useState<TeamCustomizationSection>('identity')
+  const [teamImagePickerOpen, setTeamImagePickerOpen] = useState(false)
+  const [teamImagePickerMode, setTeamImagePickerMode] = useState<'upload' | 'library'>('upload')
+  const [teamImagePickerOriginal, setTeamImagePickerOriginal] = useState<TeamImageDraft | null>(null)
+  const [localTeamCustomization, setLocalTeamCustomization] = useState<TeamCustomization>(() => ({
+    ...DEFAULT_TEAM_CUSTOMIZATION,
+    featuredPlayerIds: [],
+  }))
   const [teamTab, setTeamTab] = useState<'lineup' | 'matchup'>('lineup')
   const [scoringDraft, setScoringDraft] = useState<{ leagueId: string; values: Record<string, string> } | null>(null)
   const [profile, setProfile] = useState<NflPlayer | null>(null)
@@ -376,6 +423,10 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
   )
   const [localLeague, setLocalLeague] = useState<LeagueSnapshot>(() => ({ ...createInitialLeague(), revision: 1 }))
   const localLeagueRef = useRef(localLeague)
+  useEffect(() => {
+    const previewUrl = teamSettingsDraft?.imagePreviewUrl
+    return () => { if (previewUrl) URL.revokeObjectURL(previewUrl) }
+  }, [teamSettingsDraft?.imagePreviewUrl])
   const { data: directory, error: directoryError, isLoading: directoryLoading } = useSWR<LeagueDirectoryResponse>(demoMode ? null : '/api/leagues', fetchJson, { refreshInterval: 15000, revalidateOnFocus: true })
   const activeLeagueId = selectedLeagueId ?? directory?.leagues[0]?.leagueId ?? null
   const { data: managedLeague, error: managedLeagueError, isLoading: managedLeagueLoading } = useSWR<ManagedLeagueDetails>(activeLeagueId ? `/api/leagues/${activeLeagueId}` : null, fetchJson, { refreshInterval: 3000, revalidateOnFocus: true })
@@ -585,8 +636,12 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
     }
   }
 
-  function openTeamSettings() {
+  function openTeamSettings(section: TeamCustomizationSection = 'identity', openImagePicker = false) {
     setTeamSettingsError('')
+    setTeamSettingsSection(section)
+    setTeamImagePickerOpen(openImagePicker)
+    setTeamImagePickerMode('upload')
+    setTeamImagePickerOriginal(null)
     if (demoMode) {
       const team = league?.teams.find((item) => item.id === 'you')
       if (!team || !league) return
@@ -594,9 +649,12 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
         displayName: team.manager,
         teamName: team.name,
         formation: league.formation ?? DEFAULT_FORMATION,
-        primaryColor: team.primaryColor ?? DEFAULT_TEAM_PRIMARY_COLOR,
-        secondaryColor: team.secondaryColor ?? DEFAULT_TEAM_SECONDARY_COLOR,
+        ...localTeamCustomization,
+        featuredPlayerIds: [...localTeamCustomization.featuredPlayerIds],
+        imageFile: null,
+        imagePreviewUrl: null,
       })
+      if (openImagePicker) setTeamImagePickerOriginal({ teamImagePath: localTeamCustomization.teamImagePath, imageFile: null })
       return
     }
     if (!activeManagedMember || !managedLeague) return
@@ -604,9 +662,60 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
       displayName: activeManagedMember.displayName,
       teamName: activeManagedMember.teamName,
       formation: managedLeague.formation,
-      primaryColor: activeManagedMember.primaryColor,
-      secondaryColor: activeManagedMember.secondaryColor,
+      ...managedLeague.customization,
+      featuredPlayerIds: [...managedLeague.customization.featuredPlayerIds],
+      imageFile: null,
+      imagePreviewUrl: null,
     })
+    if (openImagePicker) setTeamImagePickerOriginal({ teamImagePath: managedLeague.customization.teamImagePath, imageFile: null })
+  }
+
+  function closeTeamSettings() {
+    if (teamSettingsBusy) return
+    setTeamImagePickerOpen(false)
+    setTeamImagePickerOriginal(null)
+    setTeamSettingsDraft(null)
+  }
+
+  function showTeamImagePicker() {
+    if (!teamSettingsDraft) return
+    setTeamImagePickerOriginal({
+      teamImagePath: teamSettingsDraft.teamImagePath,
+      imageFile: teamSettingsDraft.imageFile,
+    })
+    setTeamImagePickerMode('upload')
+    setTeamImagePickerOpen(true)
+  }
+
+  function closeTeamImagePicker(keepSelection: boolean) {
+    if (!keepSelection && teamImagePickerOriginal) {
+      setTeamSettingsDraft((draft) => draft ? {
+        ...draft,
+        ...teamImagePickerOriginal,
+        imagePreviewUrl: teamImagePickerOriginal.imageFile ? URL.createObjectURL(teamImagePickerOriginal.imageFile) : null,
+      } : draft)
+    }
+    setTeamImagePickerOpen(false)
+    setTeamImagePickerOriginal(null)
+  }
+
+  function chooseTeamImage(file: File | undefined) {
+    if (!file || !teamSettingsDraft) return
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+    if (!allowedTypes.includes(file.type)) {
+      setTeamSettingsError('Choose a JPG, PNG, WebP, or GIF image.')
+      return
+    }
+    if (file.size === 0 || file.size > TEAM_IMAGE_MAX_BYTES) {
+      setTeamSettingsError('Choose an image between 1 byte and 5 MB.')
+      return
+    }
+    setTeamSettingsError('')
+    setTeamSettingsDraft((draft) => draft ? {
+      ...draft,
+      imageFile: file,
+      imagePreviewUrl: URL.createObjectURL(file),
+    } : draft)
   }
 
   async function saveTeamSettings(event: FormEvent<HTMLFormElement>) {
@@ -614,8 +723,11 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
     if (!teamSettingsDraft) return
     setTeamSettingsBusy(true)
     setTeamSettingsError('')
+    let uploadedImagePath: string | null = null
+    let previousImageCleanupFailed = false
     try {
       if (demoMode) {
+        if (teamSettingsDraft.imageFile) throw new Error('Image uploads are available for signed-in teams with Supabase configured.')
         const current = localLeagueRef.current
         const updated: LeagueSnapshot = {
           ...current,
@@ -624,19 +736,66 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
             ...team,
             name: teamSettingsDraft.teamName.trim(),
             manager: teamSettingsDraft.displayName.trim(),
-            primaryColor: teamSettingsDraft.primaryColor,
-            secondaryColor: teamSettingsDraft.secondaryColor,
           } : team),
           revision: current.revision + 1,
         }
         localLeagueRef.current = updated
         setLocalLeague(updated)
+        setLocalTeamCustomization({
+          primaryColor: teamSettingsDraft.primaryColor,
+          secondaryColor: teamSettingsDraft.secondaryColor,
+          accentColor: teamSettingsDraft.accentColor,
+          tagline: teamSettingsDraft.tagline?.trim() || null,
+          teamImagePath: teamSettingsDraft.teamImagePath,
+          featuredPlayerIds: teamSettingsDraft.featuredPlayerIds,
+        })
       } else {
-        if (!managedLeague) return
-        await managedRequest(`/api/leagues/${managedLeague.league.id}`, 'PATCH', teamSettingsDraft)
+        if (!managedLeague || !activeLeagueId) return
+        let teamImagePath = teamSettingsDraft.teamImagePath
+        if (teamSettingsDraft.imageFile) {
+          const extensionByType: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }
+          teamImagePath = `${user.id}/${activeLeagueId}/${crypto.randomUUID()}.${extensionByType[teamSettingsDraft.imageFile.type]}`
+          const { error } = await createClient().storage.from(TEAM_IMAGE_BUCKET).upload(teamImagePath, teamSettingsDraft.imageFile, {
+            cacheControl: '31536000',
+            contentType: teamSettingsDraft.imageFile.type,
+            upsert: false,
+          })
+          if (error) throw new Error(`Could not upload team image: ${error.message}`)
+          uploadedImagePath = teamImagePath
+        }
+        try {
+          await managedRequest(`/api/leagues/${managedLeague.league.id}`, 'PATCH', {
+            displayName: teamSettingsDraft.displayName,
+            teamName: teamSettingsDraft.teamName,
+            formation: teamSettingsDraft.formation,
+            customization: {
+              primaryColor: teamSettingsDraft.primaryColor,
+              secondaryColor: teamSettingsDraft.secondaryColor,
+              accentColor: teamSettingsDraft.accentColor,
+              tagline: teamSettingsDraft.tagline,
+              teamImagePath,
+              featuredPlayerIds: teamSettingsDraft.featuredPlayerIds,
+            },
+          })
+        } catch (error) {
+          if (uploadedImagePath) {
+            const { error: cleanupError } = await createClient().storage.from(TEAM_IMAGE_BUCKET).remove([uploadedImagePath])
+            if (cleanupError) throw new Error(`${error instanceof Error ? error.message : 'Could not save your team settings.'} The unused uploaded image could not be removed.`)
+          }
+          throw error
+        }
+        const previousImagePath = managedLeague.customization.teamImagePath
+        if (previousImagePath && previousImagePath !== teamImagePath) {
+          const { error } = await createClient().storage.from(TEAM_IMAGE_BUCKET).remove([previousImagePath])
+          previousImageCleanupFailed = Boolean(error)
+        }
       }
+      setTeamImagePickerOpen(false)
+      setTeamImagePickerOriginal(null)
       setTeamSettingsDraft(null)
-      setMessage('Team settings saved.')
+      setMessage(previousImageCleanupFailed
+        ? 'Team customization saved, but the previous image could not be removed.'
+        : 'Team customization saved.')
     } catch (error) {
       setTeamSettingsError(error instanceof Error ? error.message : 'Could not save your team settings.')
     } finally {
@@ -646,18 +805,79 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
 
   function renderTeamSettingsDialog() {
     if (!teamSettingsDraft) return null
-    return <div className="team-settings-backdrop" onClick={() => { if (!teamSettingsBusy) setTeamSettingsDraft(null) }}>
-      <section className="team-settings-dialog" role="dialog" aria-modal="true" aria-labelledby="team-settings-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape' && !teamSettingsBusy) setTeamSettingsDraft(null) }}>
-        <div className="team-settings-heading"><div><span className="eyebrow">MY TEAM</span><h2 id="team-settings-title">Customize your team</h2></div><button type="button" className="icon-control" aria-label="Close team settings" disabled={teamSettingsBusy} onClick={() => setTeamSettingsDraft(null)}><X size={18} /></button></div>
-        <form onSubmit={saveTeamSettings}>
-          <label>Team name<input autoFocus required maxLength={60} value={teamSettingsDraft.teamName} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, teamName: event.target.value } : draft)} /></label>
-          <label>Manager name<input required maxLength={60} value={teamSettingsDraft.displayName} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, displayName: event.target.value } : draft)} /></label>
-          <label>Defensive formation<select value={teamSettingsDraft.formation} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, formation: event.target.value as DefensiveFormation } : draft)}><option value="3-4">3-4 base</option><option value="4-4">4-4 base</option><option value="4-3">4-3 base</option><option value="nickel">Nickel 4-2-5</option><option value="dime">Dime 4-1-6</option><option value="tampa-2">Tampa 2</option></select></label>
-          <div className="team-color-fields"><label className="team-color-field"><span>Primary color</span><input type="color" value={teamSettingsDraft.primaryColor} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, primaryColor: event.target.value } : draft)} /><output>{teamSettingsDraft.primaryColor.toUpperCase()}</output></label><label className="team-color-field"><span>Secondary color</span><input type="color" value={teamSettingsDraft.secondaryColor} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, secondaryColor: event.target.value } : draft)} /><output>{teamSettingsDraft.secondaryColor.toUpperCase()}</output></label></div>
-          <div className="team-settings-preview" style={teamColorStyle(teamSettingsDraft.primaryColor, teamSettingsDraft.secondaryColor)}><Shield size={18} /><span><strong>{teamSettingsDraft.teamName || 'Your team name'}</strong><small>{teamSettingsDraft.displayName || 'Manager name'} · {teamSettingsDraft.formation}</small></span></div>
-          {teamSettingsError && <p className="team-settings-error" role="alert">{teamSettingsError}</p>}
-          <div className="team-settings-actions"><button type="button" className="subtle-button" disabled={teamSettingsBusy} onClick={() => setTeamSettingsDraft(null)}>Cancel</button><button type="submit" className="button-primary" disabled={teamSettingsBusy}>{teamSettingsBusy ? 'Saving…' : 'Save team details'}</button></div>
-        </form>
+    const imagePreviewUrl = teamSettingsDraft.imagePreviewUrl ?? getTeamImageUrl(teamSettingsDraft.teamImagePath)
+    const featuredPlayerIds = [...teamSettingsDraft.featuredPlayerIds, null, null, null].slice(0, 3)
+    const selectableRoster = demoMode
+      ? roster.map((entry) => entry.player)
+      : activeManagedMember?.roster.map((entry) => entry.player) ?? []
+    const updateFeaturedPlayer = (index: number, playerId: string) => {
+      const updated = [...featuredPlayerIds]
+      updated[index] = playerId || null
+      setTeamSettingsDraft((draft) => draft ? { ...draft, featuredPlayerIds: updated } : draft)
+    }
+    const updateTeamColor = (key: 'primaryColor' | 'secondaryColor' | 'accentColor', value: string) => {
+      setTeamSettingsDraft((draft) => draft ? { ...draft, [key]: value } : draft)
+    }
+    const colorField = (key: 'primaryColor' | 'secondaryColor' | 'accentColor', label: string) => {
+      const value = teamSettingsDraft[key]
+      const valid = isTeamHexColor(value)
+      return <label className="team-color-field" key={key}><span>{label}</span>
+        <input aria-label={`${label} visual picker`} type="color" value={valid ? value : DEFAULT_TEAM_CUSTOMIZATION[key]} onChange={(event) => updateTeamColor(key, event.target.value)} />
+        <input aria-label={`${label} HEX value`} className="team-hex-input" type="text" inputMode="text" maxLength={7} pattern="#[0-9a-fA-F]{6}" value={value} onChange={(event) => updateTeamColor(key, event.target.value)} />
+      </label>
+    }
+    return <div className="team-settings-backdrop" onClick={closeTeamSettings}>
+      <section className="team-settings-dialog" style={teamColorStyle(teamSettingsDraft.primaryColor, teamSettingsDraft.secondaryColor, teamSettingsDraft.accentColor)} role="dialog" aria-modal="true" aria-labelledby="team-settings-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') closeTeamSettings() }}>
+        <div className="team-settings-heading"><div><span className="eyebrow">MY TEAM</span><h2 id="team-settings-title">Customize your franchise</h2></div><button type="button" className="icon-control" aria-label="Close team settings" disabled={teamSettingsBusy} onClick={closeTeamSettings}><X size={18} /></button></div>
+        <div className="team-settings-preview" style={teamColorStyle(teamSettingsDraft.primaryColor, teamSettingsDraft.secondaryColor, teamSettingsDraft.accentColor)}><img src={imagePreviewUrl} alt="" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} /><span><strong>{teamSettingsDraft.teamName || 'Your team name'}</strong><small>{teamSettingsDraft.tagline || 'Your franchise, your identity'}</small></span></div>
+        <div className="team-settings-layout">
+          <nav className="team-settings-nav" aria-label="Team customization sections">
+            {([['identity', 'Team Identity', UserRound], ['colors', 'Team Colors', Palette], ['image', 'Team Image', ImagePlus], ['featured', 'Face of the Team', Shield]] as const).map(([id, label, Icon]) => <button key={id} type="button" className={teamSettingsSection === id ? 'team-settings-nav-active' : ''} onClick={() => setTeamSettingsSection(id)}><Icon size={16} /><span>{label}</span></button>)}
+          </nav>
+          <form onSubmit={saveTeamSettings} className="team-settings-form">
+            {teamSettingsSection === 'identity' && <section className="team-settings-section"><span className="eyebrow">TEAM IDENTITY</span>
+              <label>Team name<input autoFocus required maxLength={60} value={teamSettingsDraft.teamName} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, teamName: event.target.value } : draft)} /><small>League team name; other managers see this name in league views.</small></label>
+              <label>Manager name<input required maxLength={60} value={teamSettingsDraft.displayName} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, displayName: event.target.value } : draft)} /></label>
+              <label>Tagline <span className="team-character-count">{(teamSettingsDraft.tagline ?? '').length}/{TEAM_TAGLINE_MAX_LENGTH}</span><input maxLength={TEAM_TAGLINE_MAX_LENGTH} placeholder="A short phrase for your franchise" value={teamSettingsDraft.tagline ?? ''} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, tagline: event.target.value } : draft)} /></label>
+              <label>Defensive formation<select value={teamSettingsDraft.formation} onChange={(event) => setTeamSettingsDraft((draft) => draft ? { ...draft, formation: event.target.value as DefensiveFormation } : draft)}><option value="3-4">3-4 base</option><option value="4-4">4-4 base</option><option value="4-3">4-3 base</option><option value="nickel">Nickel 4-2-5</option><option value="dime">Dime 4-1-6</option><option value="tampa-2">Tampa 2</option></select></label>
+            </section>}
+            {teamSettingsSection === 'colors' && <section className="team-settings-section"><span className="eyebrow">TEAM COLORS</span><p className="team-settings-help">These colors style only your My Team page.</p>
+              <div className="team-color-presets">{TEAM_COLOR_PRESETS.map(({ name, colors }) => <button type="button" key={name} onClick={() => setTeamSettingsDraft((draft) => draft ? { ...draft, primaryColor: colors[0], secondaryColor: colors[1], accentColor: colors[2] } : draft)}><span>{colors.map((color) => <i key={color} style={{ backgroundColor: color }} />)}</span>{name}</button>)}</div>
+              <div className="team-color-fields">{colorField('primaryColor', 'Primary Color')}{colorField('secondaryColor', 'Secondary Color')}{colorField('accentColor', 'Accent Color')}</div>
+              <button type="button" className="team-reset-colors" onClick={() => setTeamSettingsDraft((draft) => draft ? {
+                ...draft,
+                primaryColor: DEFAULT_TEAM_CUSTOMIZATION.primaryColor,
+                secondaryColor: DEFAULT_TEAM_CUSTOMIZATION.secondaryColor,
+                accentColor: DEFAULT_TEAM_CUSTOMIZATION.accentColor,
+              } : draft)}><Palette size={14} /> Reset colors to default</button>
+            </section>}
+            {teamSettingsSection === 'image' && <section className="team-settings-section"><span className="eyebrow">TEAM IMAGE</span><div className="team-image-edit-preview"><img src={imagePreviewUrl} alt="Team image preview" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} /><div><strong>{teamSettingsDraft.teamImagePath || teamSettingsDraft.imageFile ? 'Custom team image' : 'Default helmet'}</strong><small>Displayed on your My Team page.</small></div></div>
+              <button type="button" className="team-image-change" onClick={showTeamImagePicker}><ImagePlus size={16} /> Choose or upload image</button>
+              {(teamSettingsDraft.teamImagePath || teamSettingsDraft.imageFile) && <button type="button" className="team-image-remove" onClick={() => setTeamSettingsDraft((draft) => draft ? { ...draft, teamImagePath: null, imageFile: null, imagePreviewUrl: null } : draft)}><Trash2 size={15} /> Remove custom image</button>}
+              <p className="team-settings-help">Your default helmet remains available whenever no custom image is selected.</p>
+            </section>}
+            {teamSettingsSection === 'featured' && <section className="team-settings-section"><span className="eyebrow">FACE OF THE TEAM</span><p className="team-settings-help">Choose up to three players on your current roster. These selections are only for display and never affect lineup or scoring.</p>
+              <div className="team-featured-editor">{featuredPlayerIds.map((playerId, index) => {
+                const player = playerId ? selectableRoster.find((rosterPlayer) => rosterPlayer.id === playerId) : undefined
+                const title = ['Face of the Franchise', 'Second Featured Player', 'Third Featured Player'][index]
+                return <article className={`team-featured-slot ${index === 0 ? 'team-featured-slot-primary' : ''}`} key={title}>
+                  <span>{index === 0 ? '01 · PRIMARY' : `0${index + 1} · FEATURED`}</span>
+                  {player ? <div className="team-featured-selected"><PlayerPhoto player={freshPlayer(player)} large={index === 0} variant="no-background" /><strong>{player.name}</strong><small>{player.position} · {player.team}</small></div> : <div className="team-featured-placeholder"><UserRound size={20} />{playerId ? 'No longer on your current roster' : 'Choose a player'}</div>}
+                  <label className="sr-only" htmlFor={`featured-player-${index}`}>{title}</label>
+                  <select id={`featured-player-${index}`} value={playerId ?? ''} onChange={(event) => updateFeaturedPlayer(index, event.target.value)}><option value="">Leave this spot empty</option>{selectableRoster.map((rosterPlayer) => <option key={rosterPlayer.id} value={rosterPlayer.id} disabled={featuredPlayerIds.some((selected, selectedIndex) => selected === rosterPlayer.id && selectedIndex !== index)}>{rosterPlayer.name} · {rosterPlayer.position}</option>)}</select>
+                </article>
+              })}</div>
+            </section>}
+            {teamSettingsError && <p className="team-settings-error" role="alert">{teamSettingsError}</p>}
+            <div className="team-settings-actions"><button type="button" className="subtle-button" disabled={teamSettingsBusy} onClick={closeTeamSettings}>Cancel</button><button type="submit" className="button-primary" disabled={teamSettingsBusy}>{teamSettingsBusy ? 'Saving…' : 'Save changes'}</button></div>
+          </form>
+        </div>
+        {teamImagePickerOpen && <div className="team-image-picker-backdrop" onClick={() => closeTeamImagePicker(false)}><section className="team-image-picker" role="dialog" aria-modal="true" aria-labelledby="team-image-picker-title" onClick={(event) => event.stopPropagation()}>
+          <div className="team-settings-heading"><div><span className="eyebrow">TEAM IMAGE</span><h3 id="team-image-picker-title">Choose your team look</h3></div><button type="button" className="icon-control" aria-label="Close image picker" onClick={() => closeTeamImagePicker(false)}><X size={17} /></button></div>
+          <div className="team-image-picker-options"><button type="button" className={teamImagePickerMode === 'upload' ? 'team-image-option-active' : ''} onClick={() => setTeamImagePickerMode('upload')}><Upload size={15} /> Upload your own image</button><button type="button" className={teamImagePickerMode === 'library' ? 'team-image-option-active' : ''} onClick={() => setTeamImagePickerMode('library')}><ImagePlus size={15} /> Choose from library</button></div>
+          {teamImagePickerMode === 'upload' ? <div className="team-upload-preview">{teamSettingsDraft.imageFile ? <img src={teamSettingsDraft.imagePreviewUrl ?? ''} alt="Selected team image preview" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} /> : <img src={imagePreviewUrl} alt="Current team image preview" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} />}<label className="team-upload-button"><Upload size={15} /> Select image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => chooseTeamImage(event.target.files?.[0])} /></label><small>JPG, PNG, WebP, or GIF · up to 5 MB</small></div> : <div className="team-library-empty"><ImagePlus size={25} /><strong>Your image library is coming soon</strong><span>Helmet designs, logos, and mascots will be available here.</span></div>}
+          <div className="team-settings-actions"><button type="button" className="subtle-button" onClick={() => closeTeamImagePicker(false)}>Cancel</button><button type="button" className="button-primary" onClick={() => closeTeamImagePicker(true)}>{teamSettingsDraft.imageFile ? 'Use this image' : 'Done'}</button></div>
+        </section></div>}
       </section>
     </div>
   }
@@ -698,14 +918,16 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
   function renderManagedTeam() {
     if (!managedLeague || !activeManagedMember) return <LoadingState label="Loading your league roster…" />
     const formation = managedLeague.formation
+    const customization = managedLeague.customization
     const starterSlots = getStarterSlots(formation)
     const activeRoster = managedRoster
     const bench = activeRoster.filter((entry) => !entry.slot)
-    const yourTeam: MockTeam = { id: 'you', name: activeManagedMember.teamName, manager: activeManagedMember.displayName, roster: activeRoster, points: 0, primaryColor: activeManagedMember.primaryColor, secondaryColor: activeManagedMember.secondaryColor }
+    const yourTeam: MockTeam = { id: 'you', name: activeManagedMember.teamName, manager: activeManagedMember.displayName, roster: activeRoster, points: 0, primaryColor: customization.primaryColor, secondaryColor: customization.secondaryColor }
     const opponentTeam: MockTeam | null = activeManagedOpponent ? { id: 'opponent', name: activeManagedOpponent.teamName, manager: activeManagedOpponent.displayName, roster: managedOpponentRoster, points: 0, primaryColor: activeManagedOpponent.primaryColor, secondaryColor: activeManagedOpponent.secondaryColor } : null
     const action = (body: Record<string, unknown>) => managedAction(`/api/leagues/${managedLeague.league.id}/draft`, 'POST', body)
-    return <div className="screen-stack team-customized-screen" style={teamColorStyle(activeManagedMember.primaryColor, activeManagedMember.secondaryColor)}>
-      <section className="panel team-summary-panel"><div className="team-summary-top"><div className="team-mark"><Shield size={21} /></div><div><span className="eyebrow">{managedLeague.league.name}</span><h2>{activeManagedMember.teamName}</h2><p>{activeManagedMember.displayName} · Fantasy week {managedLeague.league.currentWeek} · {activeRoster.length} / {managedLeague.league.rosterLimit} rostered</p></div><div className="team-summary-actions"><button type="button" className="team-settings-trigger" onClick={openTeamSettings}><Pencil size={14} /> Edit team</button><button className="button-primary" onClick={() => setView('draft')}>{managedLeague.league.draftStatus === 'active' ? 'Open draft' : managedLeague.league.draftStatus === 'complete' ? 'Week complete' : 'Draft room'}<ArrowRight size={15} /></button></div></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{activeRoster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Weekly record</span><strong>{activeManagedMember.wins}-{activeManagedMember.losses}-{activeManagedMember.ties}</strong></div></div></section>
+    return <div className="screen-stack team-customized-screen" style={teamColorStyle(customization.primaryColor, customization.secondaryColor, customization.accentColor)}>
+      <section className="panel team-summary-panel"><div className="team-summary-top"><button type="button" className="team-mark team-image-trigger" aria-label="Change team image" onClick={() => openTeamSettings('image', true)}><img src={getTeamImageUrl(customization.teamImagePath)} alt="" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} /></button><div><span className="eyebrow">{managedLeague.league.name}</span><h2>{activeManagedMember.teamName}</h2>{customization.tagline && <p className="team-tagline">{customization.tagline}</p>}<p>{activeManagedMember.displayName} · Fantasy week {managedLeague.league.currentWeek} · {activeRoster.length} / {managedLeague.league.rosterLimit} rostered</p></div><div className="team-summary-actions"><button type="button" className="team-settings-trigger" onClick={() => openTeamSettings()}><Pencil size={14} /> Edit team</button><button className="button-primary" onClick={() => setView('draft')}>{managedLeague.league.draftStatus === 'active' ? 'Open draft' : managedLeague.league.draftStatus === 'complete' ? 'Week complete' : 'Draft room'}<ArrowRight size={15} /></button></div></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{activeRoster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Weekly record</span><strong>{activeManagedMember.wins}-{activeManagedMember.losses}-{activeManagedMember.ties}</strong></div></div></section>
+      <FaceOfTeamShowcase playerIds={customization.featuredPlayerIds} roster={activeRoster} onOpen={openProfile} />
       {managedLeague.league.draftStatus === 'scheduled' && <div className="notice-banner"><Clock3 size={18} /><span><strong>Next weekly draft</strong><small>{nextDraftLabel} · Weekly redraft · {managedLeague.league.teamLimit} manager limit</small></span><button onClick={() => setView('draft')}>Draft room <ArrowRight size={14} /></button></div>}
       <ScoringRulesPanel compact />
       <FormationVisual formation={formation} roster={activeRoster} onChange={(nextFormation) => managedAction(`/api/leagues/${managedLeague.league.id}`, 'PATCH', { formation: nextFormation })} />
@@ -785,12 +1007,13 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
     const activeRoster = roster.map(refreshedEntry)
     const activeOpponentRoster = opponentRoster.map(refreshedEntry)
     const myTeam = teamById('you')
-    return <div className="screen-stack team-customized-screen" style={teamColorStyle(myTeam?.primaryColor, myTeam?.secondaryColor)}><section className="panel team-summary-panel"><div className="team-summary-top"><div className="team-mark"><Shield size={21} /></div><div><span className="eyebrow">YOUR MOCK FRANCHISE</span><h2>{myTeam?.name ?? 'Gridiron Guardians'}</h2><p>{myTeam?.manager ?? 'Manager'} · Fantasy week {league.week} · {roster.length} / {ROSTER_LIMIT} rostered</p></div><div className="team-summary-actions"><button type="button" className="team-settings-trigger" onClick={openTeamSettings}><Pencil size={14} /> Edit team</button><button className="button-primary" onClick={() => setView('draft')}>{league.draftStatus === 'active' ? 'Continue draft' : league.draftStatus === 'complete' ? 'Draft complete' : 'Open draft'}<ArrowRight size={15} /></button></div></div><div className="matchup-scoreboard"><div><span className="eyebrow">FANTASY LEAGUE MATCHUP</span><TeamNameTag name={myTeam?.name ?? 'Gridiron Guardians'} primaryColor={myTeam?.primaryColor} secondaryColor={myTeam?.secondaryColor} /></div><strong className="matchup-score">{teamScore(activeRoster).toFixed(1)}</strong><span className="matchup-versus">VS</span><strong className="matchup-score">{teamScore(activeOpponentRoster).toFixed(1)}</strong><div><TeamNameTag name={teamById('opponent')?.name ?? 'Sunday Storm'} primaryColor={teamById('opponent')?.primaryColor} secondaryColor={teamById('opponent')?.secondaryColor} /><span className="matchup-manager">{teamById('opponent')?.manager ?? 'Opponent'}</span></div></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{roster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Draft picks</span><strong>{league.picks.filter((pick) => pick.teamId === 'you').length} / {ROSTER_LIMIT}</strong></div></div></section>
+    return <div className="screen-stack team-customized-screen" style={teamColorStyle(localTeamCustomization.primaryColor, localTeamCustomization.secondaryColor, localTeamCustomization.accentColor)}><section className="panel team-summary-panel"><div className="team-summary-top"><button type="button" className="team-mark team-image-trigger" aria-label="Change team image" onClick={() => openTeamSettings('image', true)}><img src={getTeamImageUrl(localTeamCustomization.teamImagePath)} alt="" onError={(event) => { if (!event.currentTarget.src.endsWith('/team-helmet.svg')) event.currentTarget.src = '/team-helmet.svg' }} /></button><div><span className="eyebrow">YOUR MOCK FRANCHISE</span><h2>{myTeam?.name ?? 'Gridiron Guardians'}</h2>{localTeamCustomization.tagline && <p className="team-tagline">{localTeamCustomization.tagline}</p>}<p>{myTeam?.manager ?? 'Manager'} · Fantasy week {league.week} · {roster.length} / {ROSTER_LIMIT} rostered</p></div><div className="team-summary-actions"><button type="button" className="team-settings-trigger" onClick={() => openTeamSettings()}><Pencil size={14} /> Edit team</button><button className="button-primary" onClick={() => setView('draft')}>{league.draftStatus === 'active' ? 'Continue draft' : league.draftStatus === 'complete' ? 'Draft complete' : 'Open draft'}<ArrowRight size={15} /></button></div></div><div className="matchup-scoreboard"><div><span className="eyebrow">FANTASY LEAGUE MATCHUP</span><TeamNameTag name={myTeam?.name ?? 'Gridiron Guardians'} primaryColor={localTeamCustomization.primaryColor} secondaryColor={localTeamCustomization.secondaryColor} /></div><strong className="matchup-score">{teamScore(activeRoster).toFixed(1)}</strong><span className="matchup-versus">VS</span><strong className="matchup-score">{teamScore(activeOpponentRoster).toFixed(1)}</strong><div><TeamNameTag name={teamById('opponent')?.name ?? 'Sunday Storm'} primaryColor={teamById('opponent')?.primaryColor} secondaryColor={teamById('opponent')?.secondaryColor} /><span className="matchup-manager">{teamById('opponent')?.manager ?? 'Opponent'}</span></div></div><div className="team-total-strip"><div><span>Season IDP points</span><strong>{teamScore(activeRoster).toFixed(1)}</strong></div><div><span>Starters filled</span><strong>{roster.filter((entry) => entry.slot).length} / {starterSlots.length}</strong></div><div><span>Draft picks</span><strong>{league.picks.filter((pick) => pick.teamId === 'you').length} / {ROSTER_LIMIT}</strong></div></div></section>
+      <FaceOfTeamShowcase playerIds={localTeamCustomization.featuredPlayerIds} roster={activeRoster} onOpen={openProfile} />
       {league.draftStatus === 'scheduled' && <div className="notice-banner"><Clock3 size={18} /><span><strong>Next weekly draft</strong><small>{nextDraftLabel} · New player pool every week</small></span><button onClick={() => setView('draft')}>Draft room <ArrowRight size={14} /></button></div>}
       <ScoringRulesPanel compact />
       <FormationVisual formation={formation} roster={activeRoster} onChange={(nextFormation) => safely({ type: 'set-formation', formation: nextFormation })} />
       <div className="team-view-tabs" role="tablist" aria-label="Team views"><button type="button" role="tab" aria-selected={teamTab === 'lineup'} className={teamTab === 'lineup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('lineup')}>Lineup</button><button type="button" role="tab" aria-selected={teamTab === 'matchup'} className={teamTab === 'matchup' ? 'team-view-tab-active' : ''} onClick={() => setTeamTab('matchup')}>Matchup</button></div>
-      {teamTab === 'matchup' ? <MatchupComparison yourTeam={teamById('you')!} opponent={teamById('opponent')!} formation={formation} onOpen={openProfile} /> : <>
+      {teamTab === 'matchup' ? <MatchupComparison yourTeam={{ ...teamById('you')!, roster: activeRoster, primaryColor: localTeamCustomization.primaryColor, secondaryColor: localTeamCustomization.secondaryColor }} opponent={{ ...teamById('opponent')!, roster: activeOpponentRoster }} formation={formation} onOpen={openProfile} /> : <>
         <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">STARTING LINEUP</span><h2>Defensive depth chart</h2></div><span className="data-pill">{starterSlots.length} STARTERS</span></div><div className="roster-grid">{starterEntries.map(({ slot, entry }) => { const fresh = entry ? refreshedEntry(entry) : undefined; return <div className={`roster-slot ${entry ? 'roster-slot-filled' : ''}`} key={slot}><span className="slot-label">{slot}</span>{fresh ? <RosterEntryCard entry={fresh} teamId="you" starterSlots={starterSlots} onOpen={openProfile} onMove={(item, nextSlot) => safely({ type: 'move-player', playerId: item.player.id, slot: nextSlot })} onRelease={(item) => safely({ type: 'release-player', playerId: item.player.id })} matchup={matchupForPlayer(fresh.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} /> : <div className="empty-roster-slot"><span>+</span>        <small>{slot.startsWith('DE') || slot.startsWith('DT') || slot === 'NT' ? 'Defensive line' : slot.includes('LB') || slot === 'MLB' ? 'Linebacker' : 'Defensive back'} · {slot}</small></div>}</div> })}</div></section>
         <section className="panel roster-panel"><div className="section-heading"><div><span className="eyebrow">BENCH</span><h2>Reserve defenders</h2></div><span className="data-pill">{bench.length} / {ROSTER_LIMIT - starterSlots.length}</span></div><div className="reserve-list">{Array.from({ length: ROSTER_LIMIT - starterSlots.length }, (_, index) => {
           const entry = bench[index]

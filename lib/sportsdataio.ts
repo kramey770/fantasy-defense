@@ -3,6 +3,12 @@ import type { DefensivePositionGroup, DefensiveStats, NflPlayer, WeeklyPlayerSta
 
 export type SportsDataIORecord = Record<string, unknown>
 
+export type SportsDataIOHeadshot = {
+  preferred: string | null
+  withBackground: string | null
+  noBackground: string | null
+}
+
 export function sportsDataText(record: SportsDataIORecord, ...keys: string[]) {
   for (const key of keys) {
     const value = record[key]
@@ -10,6 +16,32 @@ export function sportsDataText(record: SportsDataIORecord, ...keys: string[]) {
     if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   }
   return null
+}
+
+export function sportsDataImageUrl(record: SportsDataIORecord, ...keys: string[]) {
+  const value = sportsDataText(record, ...keys)
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    if (!value.startsWith('//')) return null
+    return new URL(value, 'https://sportsdata.io').href
+  }
+}
+
+export function mapSportsDataIOHeadshots(records: SportsDataIORecord[]) {
+  const headshots = new Map<string, SportsDataIOHeadshot>()
+  for (const record of records) {
+    const playerId = sportsDataText(record, 'PlayerID')
+    if (!playerId) continue
+    headshots.set(playerId, {
+      preferred: sportsDataImageUrl(record, 'PreferredHostedHeadshotUrl'),
+      withBackground: sportsDataImageUrl(record, 'HostedHeadshotWithBackgroundUrl'),
+      noBackground: sportsDataImageUrl(record, 'HostedHeadshotNoBackgroundUrl'),
+    })
+  }
+  return headshots
 }
 
 export function sportsDataNumber(value: unknown): number | null {
@@ -99,6 +131,7 @@ export function mapSportsDataIOPlayer(
   record: SportsDataIORecord,
   stats: DefensiveStats = emptyDefensiveStats(),
   weeklyStats: WeeklyPlayerStats[] = [],
+  headshots?: SportsDataIOHeadshot | null,
 ): NflPlayer | null {
   const id = sportsDataText(record, 'PlayerID')
   const name = sportsDataText(record, 'Name')
@@ -117,7 +150,12 @@ export function mapSportsDataIOPlayer(
     group,
     number: sportsDataNumber(record.Number),
     injuryStatus: sportsDataText(record, 'InjuryStatus') ?? 'Healthy',
-    headshot: sportsDataText(record, 'PhotoUrl'),
+    headshot: headshots?.preferred
+      ?? headshots?.withBackground
+      ?? headshots?.noBackground
+      ?? sportsDataImageUrl(record, 'UsaTodayHeadshotUrl', 'UsaTodayHeadshotNoBackgroundUrl', 'PhotoUrl'),
+    headshotWithBackground: headshots?.withBackground ?? sportsDataImageUrl(record, 'UsaTodayHeadshotUrl'),
+    headshotNoBackground: headshots?.noBackground ?? sportsDataImageUrl(record, 'UsaTodayHeadshotNoBackgroundUrl'),
     height: sportsDataText(record, 'Height'),
     weight,
     age: playerAge(record),

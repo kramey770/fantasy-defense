@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
 import { getCurrentAuthUser } from '@/lib/auth/session'
 import { db, isLeagueDbConfigured } from '@/lib/db'
-import { leagueDraftPicks, leagueMatchups, leagueMembers, leagueRosterEntries, leagues } from '@/lib/db/schema'
+import { leagueDraftPicks, leagueMatchups, leagueMemberCustomizations, leagueMembers, leagueRosterEntries, leagues } from '@/lib/db/schema'
 import { getStarterSlots } from '@/lib/league/state'
 import { buildRoundRobinPairings } from '@/lib/league/scheduling'
 import { DEFAULT_LEAGUE_SCORING } from '@/lib/league/scoring'
+import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, isTeamHexColor, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH } from '@/lib/team-customization'
 import type { DefensiveFormation } from '@/lib/league/types'
 
 export const dynamic = 'force-dynamic'
@@ -97,6 +98,8 @@ export async function GET(_request: Request, { params }: RouteContext) {
         .where(eq(leagueMatchups.leagueId, leagueId))
         .orderBy(asc(leagueMatchups.week)),
     ])
+    const [customization] = await db.select().from(leagueMemberCustomizations)
+      .where(eq(leagueMemberCustomizations.memberId, membership.id)).limit(1)
     return NextResponse.json({
       league,
       members: members.map((member) => ({
@@ -107,6 +110,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
       currentMemberId: membership.id,
       currentMemberRole: membership.role,
       formation: membership.formation,
+      customization: { ...DEFAULT_TEAM_CUSTOMIZATION, ...customization },
       matchups,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
@@ -137,6 +141,14 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     primaryColor?: string
     secondaryColor?: string
   } = {}
+  let customizationUpdates: Partial<{
+    primaryColor: string
+    secondaryColor: string
+    accentColor: string
+    tagline: string | null
+    teamImagePath: string | null
+    featuredPlayerIds: (string | null)[]
+  }> | undefined
   let scoringUpdate: Record<string, number> | undefined
   if (body.formation !== undefined) {
     if (!['3-4', '4-4', '4-3', 'nickel', 'dime', 'tampa-2'].includes(String(body.formation))) return NextResponse.json({ error: 'Choose a supported defensive formation.' }, { status: 400 })
@@ -159,6 +171,44 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       updates[key] = value.toLowerCase()
     }
   }
+  if (body.customization !== undefined) {
+    if (!body.customization || typeof body.customization !== 'object' || Array.isArray(body.customization)) {
+      return NextResponse.json({ error: 'Provide valid team customization settings.' }, { status: 400 })
+    }
+    const values = body.customization as Record<string, unknown>
+    customizationUpdates = {}
+    for (const key of ['primaryColor', 'secondaryColor', 'accentColor'] as const) {
+      if (values[key] !== undefined) {
+        if (!isTeamHexColor(values[key])) return NextResponse.json({ error: 'Team colors must be valid six-digit hex colors.' }, { status: 400 })
+        customizationUpdates[key] = values[key].toLowerCase()
+      }
+    }
+    if (values.tagline !== undefined) {
+      if (values.tagline !== null && (typeof values.tagline !== 'string' || values.tagline.length > TEAM_TAGLINE_MAX_LENGTH)) {
+        return NextResponse.json({ error: `Team tagline must be ${TEAM_TAGLINE_MAX_LENGTH} characters or fewer.` }, { status: 400 })
+      }
+      customizationUpdates.tagline = typeof values.tagline === 'string' ? values.tagline.trim() || null : null
+    }
+    if (values.teamImagePath !== undefined) {
+      if (values.teamImagePath !== null && (
+        typeof values.teamImagePath !== 'string' ||
+        !values.teamImagePath.startsWith(`${user.id}/${leagueId}/`) ||
+        !/^[\w-]+\/[\w-]+\/[\da-f-]+\.(?:jpg|png|webp|gif)$/i.test(values.teamImagePath)
+      )) {
+        return NextResponse.json({ error: 'Choose a valid uploaded team image.' }, { status: 400 })
+      }
+      customizationUpdates.teamImagePath = values.teamImagePath as string | null
+    }
+    if (values.featuredPlayerIds !== undefined) {
+      if (!isValidFeaturedPlayerSelection(values.featuredPlayerIds)) {
+        return NextResponse.json({ error: 'Choose up to three different roster players.' }, { status: 400 })
+      }
+      customizationUpdates.featuredPlayerIds = values.featuredPlayerIds
+    }
+    if (!Object.keys(customizationUpdates).length) {
+      return NextResponse.json({ error: 'No valid team customization changes were provided.' }, { status: 400 })
+    }
+  }
   if (body.scoring !== undefined) {
     if (!body.scoring || typeof body.scoring !== 'object' || Array.isArray(body.scoring)) {
       return NextResponse.json({ error: 'Provide valid scoring values.' }, { status: 400 })
@@ -171,7 +221,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     }
     scoringUpdate = Object.fromEntries(scoringKeys.map((key) => [key, values[key] as number]))
   }
-  if (!Object.keys(updates).length && !scoringUpdate) return NextResponse.json({ error: 'No supported league updates were provided.' }, { status: 400 })
+  if (!Object.keys(updates).length && !scoringUpdate && !customizationUpdates) return NextResponse.json({ error: 'No supported league updates were provided.' }, { status: 400 })
 
   try {
     const updated = await db.transaction(async (tx) => {
@@ -181,6 +231,26 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         eq(leagueMembers.userId, user.id),
       )).for('update').limit(1)
       if (!league || !member) return null
+      const featuredPlayerIds = customizationUpdates?.featuredPlayerIds
+      const selectedPlayerIds = featuredPlayerIds?.filter((id): id is string => Boolean(id))
+      if (featuredPlayerIds && selectedPlayerIds?.length) {
+        const [existingCustomization] = await tx.select({ featuredPlayerIds: leagueMemberCustomizations.featuredPlayerIds })
+          .from(leagueMemberCustomizations)
+          .where(eq(leagueMemberCustomizations.memberId, member.id)).limit(1)
+        const previouslySelected = new Set((existingCustomization?.featuredPlayerIds ?? []).filter((id): id is string => Boolean(id)))
+        if (selectedPlayerIds.length) {
+          const rosterPlayers = await tx.select({ playerId: leagueRosterEntries.playerId }).from(leagueRosterEntries).where(and(
+            eq(leagueRosterEntries.leagueId, leagueId),
+            eq(leagueRosterEntries.memberId, member.id),
+            eq(leagueRosterEntries.week, league.currentWeek),
+            inArray(leagueRosterEntries.playerId, selectedPlayerIds),
+          ))
+          const currentRosterIds = new Set(rosterPlayers.map(({ playerId }) => playerId))
+          if (!areFeaturedPlayersAvailable(featuredPlayerIds, currentRosterIds, previouslySelected)) {
+            throw new Error('Featured players must be selected from your current roster.')
+          }
+        }
+      }
       if (scoringUpdate) {
         if (member.role !== 'commissioner') throw new Error('Only the commissioner can update league scoring.')
         await tx.update(leagues).set({ scoring: scoringUpdate, updatedAt: new Date() }).where(eq(leagues.id, leagueId))
@@ -225,6 +295,14 @@ export async function PATCH(request: Request, { params }: RouteContext) {
           if (slot) await tx.update(leagueRosterEntries).set({ slot }).where(eq(leagueRosterEntries.id, entry.id))
         }
       }
+      let updatedMember = {
+        id: member.id,
+        teamName: member.teamName,
+        displayName: member.displayName,
+        formation: member.formation,
+        primaryColor: member.primaryColor,
+        secondaryColor: member.secondaryColor,
+      }
       if (Object.keys(updates).length) {
         const [saved] = await tx.update(leagueMembers).set(updates).where(eq(leagueMembers.id, member.id))
           .returning({
@@ -235,20 +313,26 @@ export async function PATCH(request: Request, { params }: RouteContext) {
             primaryColor: leagueMembers.primaryColor,
             secondaryColor: leagueMembers.secondaryColor,
           })
-        return saved ?? null
+        if (!saved) return null
+        updatedMember = saved
       }
-      return {
-        id: member.id,
-        teamName: member.teamName,
-        displayName: member.displayName,
-        formation: member.formation,
-        primaryColor: member.primaryColor,
-        secondaryColor: member.secondaryColor,
+      if (customizationUpdates) {
+        await tx.insert(leagueMemberCustomizations).values({
+          memberId: member.id,
+          ...customizationUpdates,
+        }).onConflictDoUpdate({
+          target: leagueMemberCustomizations.memberId,
+          set: { ...customizationUpdates, updatedAt: new Date() },
+        })
       }
+      return updatedMember
     })
     if (!updated) return NextResponse.json({ error: 'You are not a member of this league.' }, { status: 403 })
     return NextResponse.json({ member: updated })
   } catch (error) {
+    if (error instanceof Error && error.message === 'Featured players must be selected from your current roster.') {
+      return NextResponse.json({ error: error.message }, { status: 400 })
+    }
     if (error instanceof Error && error.message === 'Only the commissioner can update league scoring.') {
       return NextResponse.json({ error: error.message }, { status: 403 })
     }

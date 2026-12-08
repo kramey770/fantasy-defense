@@ -6,17 +6,18 @@ import { isLeagueDbConfigured } from '@/lib/db'
 
 export const dynamic = 'force-dynamic'
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ authError?: string }> }) {
-  const { authError } = await searchParams
+export default async function Page({ searchParams }: { searchParams: Promise<{ authError?: string; emailConfirmed?: string }> }) {
+  const { authError, emailConfirmed } = await searchParams
+  const initialSuccess = emailConfirmed === '1' && !authError
   const configured = isSupabaseAuthConfigured() && isLeagueDbConfigured
   if (!configured) {
     if (process.env.NODE_ENV !== 'production') {
       return <FamousIdpApp demoMode user={{ id: 'local-preview', name: 'Local Preview', email: 'preview@localhost' }} />
     }
-    return <AuthGate configured={false} initialError={authError ? 'The authentication link could not be verified. Please try again.' : ''} />
+    return <AuthGate configured={false} initialError={authError ? 'The authentication link could not be verified. Please try again.' : ''} initialSuccess={initialSuccess} />
   }
 
   const { user } = await getCurrentAuthUser()
-  if (!user) return <AuthGate configured initialError={authError ? 'The authentication link could not be verified. Please try again.' : ''} />
+  if (!user) return <AuthGate configured initialError={authError ? 'The authentication link could not be verified. Please try again.' : ''} initialSuccess={initialSuccess} />
   return <FamousIdpApp user={user} />
 }

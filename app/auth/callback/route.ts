@@ -17,6 +17,7 @@ export async function GET(request: NextRequest) {
   const config = getSupabaseAuthConfig()
   const nextPath = safeNextPath(request.nextUrl.searchParams.get('next'))
   const destination = new URL(nextPath, request.url)
+  const isEmailConfirmation = request.nextUrl.searchParams.get('emailConfirmation') === '1' && destination.pathname === '/'
   const code = request.nextUrl.searchParams.get('code')
   const tokenHash = request.nextUrl.searchParams.get('token_hash')
   const otpType = request.nextUrl.searchParams.get('type')
@@ -56,6 +57,17 @@ export async function GET(request: NextRequest) {
     destination.searchParams.set('authError', 'callback')
     response.headers.set('Location', destination.toString())
     return response
+  }
+  if (isEmailConfirmation) {
+    destination.searchParams.set('emailConfirmed', '1')
+    response.headers.set('Location', destination.toString())
+    const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' })
+    if (signOutError) {
+      console.error('Could not clear the temporary Supabase confirmation session:', signOutError)
+      destination.searchParams.delete('emailConfirmed')
+      destination.searchParams.set('authError', 'callback')
+      response.headers.set('Location', destination.toString())
+    }
   }
   return response
 }

@@ -9,17 +9,19 @@ export default function AuthGate({
   configured,
   redirectTo = '/',
   initialError = '',
+  initialSuccess = false,
 }: {
   configured: boolean
   redirectTo?: string
   initialError?: string
+  initialSuccess?: boolean
 }) {
   const [mode, setMode] = useState<AuthMode>('sign-in')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [error, setError] = useState(initialError)
-  const [status, setStatus] = useState('')
+  const [status, setStatus] = useState(initialSuccess ? 'Email confirmed successfully! You can now log in.' : '')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [canResendConfirmation, setCanResendConfirmation] = useState(false)
   const [isResendingConfirmation, setIsResendingConfirmation] = useState(false)
@@ -42,7 +44,8 @@ export default function AuthGate({
       }
 
       const callbackUrl = new URL('/auth/callback', window.location.origin)
-      callbackUrl.searchParams.set('next', redirectTo)
+      callbackUrl.searchParams.set('next', '/')
+      callbackUrl.searchParams.set('emailConfirmation', '1')
       const { data, error: authError } = mode === 'sign-up'
         ? await supabase.auth.signUp({
           email,
@@ -70,7 +73,8 @@ export default function AuthGate({
     setIsResendingConfirmation(true)
     try {
       const callbackUrl = new URL('/auth/callback', window.location.origin)
-      callbackUrl.searchParams.set('next', redirectTo)
+      callbackUrl.searchParams.set('next', '/')
+      callbackUrl.searchParams.set('emailConfirmation', '1')
       const { error: resendError } = await createClient().auth.resend({
         type: 'signup',
         email,

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { unstable_cache } from 'next/cache'
 import { NextResponse } from 'next/server'
 import {
   buildNflMatchups,
@@ -10,10 +12,12 @@ import type { DefensivePositionGroup, DefensiveStats, NflPlayer, WeeklyPlayerSta
 import {
   emptyDefensiveStats,
   fetchSportsDataIO,
+  mapSportsDataIOHeadshots,
   mapSportsDataIODefensiveStats,
   mapSportsDataIOPlayer,
   sportsDataNumber,
   sportsDataText,
+  type SportsDataIOHeadshot,
   type SportsDataIORecord,
 } from '@/lib/sportsdataio'
 
@@ -26,6 +30,25 @@ type PlayerSeasonStats = {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Unknown SportsDataIO error'
+}
+
+async function fetchCachedSportsDataIOHeadshots(apiKey: string, playerIds: string[]) {
+  const loadHeadshots = unstable_cache(async (ids: string[]): Promise<Record<string, SportsDataIOHeadshot>> => {
+    const records = await fetchSportsDataIO('headshots/json/Headshots', apiKey, 0)
+    const wantedIds = new Set(ids)
+    const result: Record<string, SportsDataIOHeadshot> = {}
+    for (const [playerId, headshot] of mapSportsDataIOHeadshots(records)) {
+      if (wantedIds.has(playerId) && (headshot.preferred || headshot.withBackground || headshot.noBackground)) {
+        result[playerId] = headshot
+      }
+    }
+    return result
+  }, [
+    'sportsdataio-nfl-player-headshots-v1',
+    createHash('sha256').update(apiKey).digest('hex'),
+  ], { revalidate: 86400 })
+
+  return new Map(Object.entries(await loadHeadshots([...new Set(playerIds)].sort())))
 }
 
 function isPlayed(record: SportsDataIORecord) {
@@ -122,11 +145,27 @@ export async function GET() {
       scheduleResult.status === 'fulfilled' ? scheduleResult.value : [],
       scheduleMaxWeek,
     )
-    const statsResults = await Promise.allSettled(
-      Array.from({ length: statsWeekLimit }, (_, index) =>
-        fetchSportsDataIO(`stats/json/PlayerGameStatsByWeek/${season}REG/${index + 1}`, apiKey, 21600),
+    const playerIds = [...new Set(playersResult.value.flatMap((record) => {
+      const id = sportsDataText(record, 'PlayerID')
+      const position = sportsDataText(record, 'Position')
+      return id && getDefensivePositionGroup(position ?? undefined) ? [id] : []
+    }))].sort()
+    const [headshotsResult, statsResults] = await Promise.all([
+      Promise.allSettled([fetchCachedSportsDataIOHeadshots(apiKey, playerIds)]).then(([result]) => result),
+      Promise.allSettled(
+        Array.from({ length: statsWeekLimit }, (_, index) =>
+          fetchSportsDataIO(`stats/json/PlayerGameStatsByWeek/${season}REG/${index + 1}`, apiKey, 21600),
+        ),
       ),
-    )
+    ])
+    const headshotsByPlayerId: Map<string, SportsDataIOHeadshot> = headshotsResult.status === 'fulfilled'
+      ? headshotsResult.value
+      : new Map()
+    if (headshotsResult.status === 'rejected') {
+      console.error('Failed to load SportsDataIO NFL headshots; using player-feed image URLs when available:', errorMessage(headshotsResult.reason))
+    } else if (headshotsByPlayerId.size < playerIds.length) {
+      console.error(`SportsDataIO NFL headshots contained no usable image URLs for ${playerIds.length - headshotsByPlayerId.size} defensive players; using player-feed image URLs when available.`)
+    }
     const weeklyStats = statsResults.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
     const statsFailures = statsResults.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     const statsError = statsFailures.length === statsResults.length && statsResults.length
@@ -143,7 +182,7 @@ export async function GET() {
       const weeklyStats = playerStats
         ? [...playerStats.weeklyStats.values()].sort((a, b) => b.week - a.week)
         : []
-      const player = mapSportsDataIOPlayer(record, playerStats?.stats, weeklyStats)
+      const player = mapSportsDataIOPlayer(record, playerStats?.stats, weeklyStats, id ? headshotsByPlayerId.get(id) : null)
       return player ? [player] : []
     }).sort((a, b) => a.name.localeCompare(b.name))
 

@@ -46,6 +46,17 @@ export const leagueMembers = pgTable('league_members', {
   uniqueIndex('league_members_league_team_uidx').on(table.leagueId, table.teamName),
 ])
 
+export const leagueMemberCustomizations = pgTable('league_member_customizations', {
+  memberId: uuid('member_id').primaryKey().references(() => leagueMembers.id, { onDelete: 'cascade' }),
+  primaryColor: text('primary_color').notNull().default('#1769ff'),
+  secondaryColor: text('secondary_color').notNull().default('#ffd43b'),
+  accentColor: text('accent_color').notNull().default('#e85d3f'),
+  tagline: text('tagline'),
+  teamImagePath: text('team_image_path'),
+  featuredPlayerIds: text('featured_player_ids').array().$type<(string | null)[]>().notNull().default(sql`'{}'::text[]`),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const leagueInvites = pgTable('league_invites', {
   tokenHash: text('token_hash').primaryKey(),
   leagueId: uuid('league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
