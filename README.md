@@ -46,11 +46,12 @@ psql "$DATABASE_URL" -f db/migrations/0003_famous_mock_league_state.sql
 psql "$DATABASE_URL" -f db/migrations/0004_expand_supported_formations.sql
 psql "$DATABASE_URL" -f db/migrations/0005_revoke_client_table_access.sql
 psql "$DATABASE_URL" -f db/migrations/0006_team_customizations.sql
+psql "$DATABASE_URL" -f db/migrations/0007_expand_roster_to_seventeen.sql
 ```
 
 When running `pnpm dev` without Supabase/database configuration, the app opens in local preview mode so you can work on the UI and try the demo draft. Preview changes are held only in browser memory and do not support real accounts, invitations, or shared leagues. Production continues to show the setup gate until the Supabase credentials and database are configured.
 
-Supabase Auth provides persistent cookie-based sessions. League creation, membership, drafting, roster changes, invitations, and matchup results continue to use Drizzle and are stored in PostgreSQL. Invite links expire after seven days and remain usable only while the league has open spots. Weekly drafts are snake drafts; each team receives 14 picks, then the commissioner advances to the next week. Prior picks, rosters, matchup scores, and standings remain in the database.
+Supabase Auth provides persistent cookie-based sessions. League creation, membership, drafting, roster changes, invitations, and matchup results continue to use Drizzle and are stored in PostgreSQL. Invite links expire after seven days and remain usable only while the league has open spots. Weekly drafts are snake drafts; each team receives 17 picks, then the commissioner advances to the next week. Prior picks, rosters, matchup scores, and standings remain in the database.
 
 ### Safely moving data from Neon
 
@@ -76,7 +77,7 @@ The migration does not modify or delete the Neon source. Keep Neon available and
      --exit-on-error --dbname="$SUPABASE_MIGRATION_DATABASE_URL" famous-data.dump
    ```
 
-   The import is one transaction and fails rather than overwriting duplicate records. Use a fresh project or otherwise ensure the destination FAMOUS tables are empty first. Then apply `db/migrations/0006_team_customizations.sql` so the customization table backfills the restored league-member colors.
+   The import is one transaction and fails rather than overwriting duplicate records. Use a fresh project or otherwise ensure the destination FAMOUS tables are empty first. Then apply `db/migrations/0006_team_customizations.sql` so the customization table backfills the restored league-member colors, followed by `db/migrations/0007_expand_roster_to_seventeen.sql` to upgrade existing leagues.
 4. Neon Auth IDs are not Supabase Auth IDs. Create/invite users in Supabase and verify each account's email before associating it with a prior Neon account. Supabase user UUIDs can be read from **Authentication → Users** or, using a privileged database connection, `auth.users`. In one database session, create a temporary old-to-new mapping and populate every referenced user:
 
    ```sql
@@ -130,6 +131,8 @@ Passwords and active Neon sessions are not transferred by the database data impo
 Player projections are estimates based on the last three available weekly IDP scores, falling back to season points per game. Final matchup results are finalized by the commissioner after the NFL data feed reports that the fantasy week is complete. Player bios, weekly defensive stats, schedules, and hosted player headshots come from SportsDataIO's NFL API. Headshots are matched by SportsDataIO `PlayerID`, cached for 24 hours, and sent to the browser only as image URLs; the API key remains server-side. If the headshot endpoint returns unusable URLs or fails, the app logs the issue and uses available player-feed URLs or the built-in photo fallback. Set `SPORTSDATAIO_API_KEY` in `.env.local` for local development and in your hosting provider's server-side environment settings; the key is sent only from the server and is not exposed to the browser. Confirm that your SportsDataIO subscription includes NFL API access before testing: SportsDataIO's API documentation currently says its free trial only provides UEFA Champions League access, so NFL API calls may be rejected for trial keys. This app does not currently have a live or licensed projection feed.
 
 Commissioners can customize scoring for the tracked individual defensive statistics in League Manager. The scoring values are stored with the league and applied when weekly results are finalized; player list projections remain estimates using the app's standard IDP scoring weights.
+
+League Manager groups feed-confirmed stats above unavailable and unverified stats. Availability is based on fields observed in the SportsDataIO endpoints the app currently requests; a supplied zero or scrambled value remains available, while an absent field is not. Supported categories can be included or excluded from that league's scoring, and compact player rows show only its included, available categories. These inclusion flags are stored with the existing scoring values, so older league configurations default to including all currently available categories without changing their point allocations.
 
 Managers can edit their league team name, manager name, and defensive formation from My Team. The team name remains the shared league identity shown to other managers. My Team also supports private team colors, an optional tagline, a team image, and three roster-only featured-player selections. Those visual settings are stored per league membership and affect only that manager's My Team page; they do not change league-wide styles, lineups, or scoring.
 

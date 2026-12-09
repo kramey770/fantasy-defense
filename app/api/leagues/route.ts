@@ -67,7 +67,7 @@ export async function POST(request: Request) {
         season: new Date().getUTCFullYear(),
         currentWeek: 1,
         teamLimit,
-        rosterLimit: 14,
+        rosterLimit: 17,
         formation: '4-3',
         draftStatus: 'scheduled',
         nextDraftAt: new Date(nextWednesday()),

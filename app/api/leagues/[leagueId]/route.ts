@@ -2,17 +2,19 @@ import { NextResponse } from 'next/server'
 import { and, asc, eq, inArray } from 'drizzle-orm'
 import { getCurrentAuthUser } from '@/lib/auth/session'
 import { db, isLeagueDbConfigured } from '@/lib/db'
+import { hasPostgresError } from '@/lib/db/errors'
 import { leagueDraftPicks, leagueMatchups, leagueMemberCustomizations, leagueMembers, leagueRosterEntries, leagues } from '@/lib/db/schema'
-import { getStarterSlots } from '@/lib/league/state'
+import { compatibleSlot, getStarterSlots } from '@/lib/league/state'
 import { buildRoundRobinPairings } from '@/lib/league/scheduling'
-import { DEFAULT_LEAGUE_SCORING } from '@/lib/league/scoring'
-import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, isTeamHexColor, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH } from '@/lib/team-customization'
+import { AVAILABLE_PLAYER_STATS, DEFAULT_LEAGUE_SCORING, leagueScoringEnableKey } from '@/lib/league/scoring'
+import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, isTeamHexColor, isTeamImageLibraryPath, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
 import type { DefensiveFormation } from '@/lib/league/types'
 
 export const dynamic = 'force-dynamic'
 
 type RouteContext = { params: Promise<{ leagueId: string }> }
 const scoringKeys = Object.keys(DEFAULT_LEAGUE_SCORING)
+const leagueScoringEnableKeys = AVAILABLE_PLAYER_STATS.map(({ key }) => leagueScoringEnableKey(key))
 
 async function startDueDraft(leagueId: string) {
   await db.transaction(async (tx) => {
@@ -98,8 +100,22 @@ export async function GET(_request: Request, { params }: RouteContext) {
         .where(eq(leagueMatchups.leagueId, leagueId))
         .orderBy(asc(leagueMatchups.week)),
     ])
-    const [customization] = await db.select().from(leagueMemberCustomizations)
-      .where(eq(leagueMemberCustomizations.memberId, membership.id)).limit(1)
+    const currentMember = members.find((member) => member.id === membership.id)
+    let customization: TeamCustomization = {
+      ...DEFAULT_TEAM_CUSTOMIZATION,
+      primaryColor: currentMember?.primaryColor ?? DEFAULT_TEAM_CUSTOMIZATION.primaryColor,
+      secondaryColor: currentMember?.secondaryColor ?? DEFAULT_TEAM_CUSTOMIZATION.secondaryColor,
+    }
+    let customizationWarning: string | null = null
+    try {
+      const [savedCustomization] = await db.select().from(leagueMemberCustomizations)
+        .where(eq(leagueMemberCustomizations.memberId, membership.id)).limit(1)
+      customization = { ...customization, ...savedCustomization }
+    } catch (error) {
+      if (!hasPostgresError(error, '42P01', 'league_member_customizations')) throw error
+      console.error('Team customization table is missing; apply migration 0006_team_customizations.sql.')
+      customizationWarning = 'Team customization storage is unavailable. Apply database migration 0006_team_customizations.sql to enable team editing.'
+    }
     return NextResponse.json({
       league,
       members: members.map((member) => ({
@@ -110,12 +126,38 @@ export async function GET(_request: Request, { params }: RouteContext) {
       currentMemberId: membership.id,
       currentMemberRole: membership.role,
       formation: membership.formation,
-      customization: { ...DEFAULT_TEAM_CUSTOMIZATION, ...customization },
+      customization,
+      customizationWarning,
       matchups,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     console.error('Failed to load league:', error)
     return NextResponse.json({ error: 'Could not load league details.' }, { status: 503 })
+  }
+}
+
+export async function DELETE(_request: Request, { params }: RouteContext) {
+  const { configured, user } = await getCurrentAuthUser()
+  if (!configured) return NextResponse.json({ error: 'Authentication is not configured.' }, { status: 503 })
+  if (!user) return NextResponse.json({ error: 'Sign in to delete this league.' }, { status: 401 })
+  if (!isLeagueDbConfigured) return NextResponse.json({ error: 'League database is not configured.' }, { status: 503 })
+  const { leagueId } = await params
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [league] = await tx.select({ commissionerId: leagues.commissionerId })
+        .from(leagues).where(eq(leagues.id, leagueId)).for('update').limit(1)
+      if (!league) return 'not-found'
+      if (league.commissionerId !== user.id) return 'forbidden'
+      await tx.delete(leagues).where(eq(leagues.id, leagueId))
+      return 'deleted'
+    })
+    if (result === 'not-found') return NextResponse.json({ error: 'League not found.' }, { status: 404 })
+    if (result === 'forbidden') return NextResponse.json({ error: 'Only the league creator can delete this league.' }, { status: 403 })
+    return NextResponse.json({ success: true })
+  } catch (error) {
+    console.error('Failed to delete league:', error)
+    return NextResponse.json({ error: 'Could not delete this league.' }, { status: 500 })
   }
 }
 
@@ -190,14 +232,17 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       customizationUpdates.tagline = typeof values.tagline === 'string' ? values.tagline.trim() || null : null
     }
     if (values.teamImagePath !== undefined) {
-      if (values.teamImagePath !== null && (
-        typeof values.teamImagePath !== 'string' ||
-        !values.teamImagePath.startsWith(`${user.id}/${leagueId}/`) ||
-        !/^[\w-]+\/[\w-]+\/[\da-f-]+\.(?:jpg|png|webp|gif)$/i.test(values.teamImagePath)
-      )) {
-        return NextResponse.json({ error: 'Choose a valid uploaded team image.' }, { status: 400 })
+      const imagePath = values.teamImagePath
+      if (imagePath !== null && typeof imagePath !== 'string') {
+        return NextResponse.json({ error: 'Choose a valid team image.' }, { status: 400 })
       }
-      customizationUpdates.teamImagePath = values.teamImagePath as string | null
+      const isUploadedImagePath = typeof imagePath === 'string' &&
+        imagePath.startsWith(`${user.id}/${leagueId}/`) &&
+        /^[\w-]+\/[\w-]+\/[\da-f-]+\.(?:jpg|png|webp|gif)$/i.test(imagePath)
+      if (imagePath !== null && !isTeamImageLibraryPath(imagePath) && !isUploadedImagePath) {
+        return NextResponse.json({ error: 'Choose a valid team image.' }, { status: 400 })
+      }
+      customizationUpdates.teamImagePath = imagePath
     }
     if (values.featuredPlayerIds !== undefined) {
       if (!isValidFeaturedPlayerSelection(values.featuredPlayerIds)) {
@@ -214,18 +259,29 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       return NextResponse.json({ error: 'Provide valid scoring values.' }, { status: 400 })
     }
     const values = body.scoring as Record<string, unknown>
-    if (Object.keys(values).length !== scoringKeys.length || scoringKeys.some((key) =>
-      typeof values[key] !== 'number' || !Number.isFinite(values[key]) || values[key] < -100 || values[key] > 100,
-    )) {
-      return NextResponse.json({ error: 'Scoring values must include every supported statistic and be between -100 and 100.' }, { status: 400 })
+    const suppliedEnableKeys = Object.keys(values).filter((key) => leagueScoringEnableKeys.includes(key))
+    const validScoringKeys = scoringKeys.every((key) =>
+      typeof values[key] === 'number' && Number.isFinite(values[key]) && values[key] >= -100 && values[key] <= 100,
+    )
+    const validEnableKeys = suppliedEnableKeys.length === 0 || (
+      suppliedEnableKeys.length === leagueScoringEnableKeys.length &&
+      leagueScoringEnableKeys.every((key) => values[key] === 0 || values[key] === 1)
+    )
+    if (
+      Object.keys(values).length !== scoringKeys.length + suppliedEnableKeys.length ||
+      Object.keys(values).some((key) => !scoringKeys.includes(key) && !leagueScoringEnableKeys.includes(key)) ||
+      !validScoringKeys ||
+      !validEnableKeys
+    ) {
+      return NextResponse.json({ error: 'Include every scoring statistic with values from -100 to 100 and valid category inclusion flags.' }, { status: 400 })
     }
-    scoringUpdate = Object.fromEntries(scoringKeys.map((key) => [key, values[key] as number]))
+    scoringUpdate = Object.fromEntries(Object.keys(values).map((key) => [key, values[key] as number]))
   }
   if (!Object.keys(updates).length && !scoringUpdate && !customizationUpdates) return NextResponse.json({ error: 'No supported league updates were provided.' }, { status: 400 })
 
   try {
     const updated = await db.transaction(async (tx) => {
-      const [league] = await tx.select({ currentWeek: leagues.currentWeek }).from(leagues).where(eq(leagues.id, leagueId)).for('update').limit(1)
+      const [league] = await tx.select({ currentWeek: leagues.currentWeek, scoring: leagues.scoring }).from(leagues).where(eq(leagues.id, leagueId)).for('update').limit(1)
       const [member] = await tx.select().from(leagueMembers).where(and(
         eq(leagueMembers.leagueId, leagueId),
         eq(leagueMembers.userId, user.id),
@@ -253,7 +309,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       }
       if (scoringUpdate) {
         if (member.role !== 'commissioner') throw new Error('Only the commissioner can update league scoring.')
-        await tx.update(leagues).set({ scoring: scoringUpdate, updatedAt: new Date() }).where(eq(leagues.id, leagueId))
+        await tx.update(leagues).set({ scoring: { ...league.scoring, ...scoringUpdate }, updatedAt: new Date() }).where(eq(leagues.id, leagueId))
       }
       if (updates.formation) {
         const [finalized] = await tx.select({ id: leagueMatchups.id }).from(leagueMatchups).where(and(
@@ -272,7 +328,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         const occupied = new Set<string>()
         for (const entry of roster) {
           const slot = entry.slot
-          if (slot && slots.includes(slot) && slot.startsWith(entry.player.group) && !occupied.has(slot)) {
+          if (slot && slots.includes(slot) && compatibleSlot(entry.player, slot) && !occupied.has(slot)) {
             assignments.set(entry.id, slot)
             occupied.add(slot)
           } else {
@@ -281,7 +337,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         }
         for (const entry of roster) {
           if (assignments.get(entry.id)) continue
-          const slot = slots.find((candidate) => !occupied.has(candidate) && candidate.startsWith(entry.player.group))
+          const slot = slots.find((candidate) => !occupied.has(candidate) && compatibleSlot(entry.player, candidate))
           if (slot) {
             assignments.set(entry.id, slot)
             occupied.add(slot)

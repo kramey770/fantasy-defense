@@ -1,17 +1,54 @@
-import type { DefensiveFormation, LeagueAction, LeagueState, NflPlayer, RosterEntry } from './types'
+import type { DefensiveFormation, DefensivePositionGroup, LeagueAction, LeagueState, NflPlayer, RosterEntry } from './types'
 
-export function getStarterSlots(formation: DefensiveFormation) {
-  if (formation === '3-4') return ['DE1', 'NT', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
-  if (formation === '4-3') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
-  if (formation === '4-4') return ['DE1', 'DT1', 'DT2', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'CB2']
-  if (formation === 'nickel') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB', 'CB1', 'CB2', 'FS', 'SS', 'NICKEL']
-  if (formation === 'dime') return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'CB1', 'CB2', 'NICKEL', 'DIME', 'FS', 'SS']
-  return ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2']
+type FormationSlot = { group: DefensivePositionGroup; positions: readonly string[] }
+
+const SLOT_DEFINITIONS = {
+  DE1: { group: 'DL', positions: ['DE', 'EDGE', 'DL'] },
+  DE2: { group: 'DL', positions: ['DE', 'EDGE', 'DL'] },
+  DT1: { group: 'DL', positions: ['DT', 'NT', 'DL'] },
+  DT2: { group: 'DL', positions: ['DT', 'NT', 'DL'] },
+  NT: { group: 'DL', positions: ['NT', 'DT', 'DL'] },
+  MLB: { group: 'LB', positions: ['MLB', 'ILB', 'LB'] },
+  ILB1: { group: 'LB', positions: ['ILB', 'MLB', 'LB'] },
+  ILB2: { group: 'LB', positions: ['ILB', 'MLB', 'LB'] },
+  OLB: { group: 'LB', positions: ['OLB', 'LB', 'EDGE'] },
+  OLB1: { group: 'LB', positions: ['OLB', 'LB', 'EDGE'] },
+  OLB2: { group: 'LB', positions: ['OLB', 'LB', 'EDGE'] },
+  CB1: { group: 'DB', positions: ['CB', 'DB'] },
+  CB2: { group: 'DB', positions: ['CB', 'DB'] },
+  CB3: { group: 'DB', positions: ['CB', 'DB'] },
+  CB4: { group: 'DB', positions: ['CB', 'DB'] },
+  FS: { group: 'DB', positions: ['FS', 'S', 'SAF', 'DB'] },
+  SS: { group: 'DB', positions: ['SS', 'S', 'SAF', 'DB'] },
+  NICKEL: { group: 'DB', positions: ['CB', 'DB'] },
+} satisfies Record<string, FormationSlot>
+
+type FormationSlotId = keyof typeof SLOT_DEFINITIONS
+
+function isFormationSlot(slot: string): slot is FormationSlotId {
+  return Object.hasOwn(SLOT_DEFINITIONS, slot)
+}
+
+const FORMATION_SLOTS: Record<DefensiveFormation, readonly FormationSlotId[]> = {
+  '3-4': ['DE1', 'NT', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'SS', 'CB2'],
+  '4-4': ['DE1', 'DT1', 'DT2', 'DE2', 'OLB1', 'ILB1', 'ILB2', 'OLB2', 'CB1', 'FS', 'CB2'],
+  '4-3': ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2'],
+  nickel: ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB', 'CB1', 'CB2', 'NICKEL', 'FS', 'SS'],
+  dime: ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'CB1', 'CB2', 'CB3', 'CB4', 'FS', 'SS'],
+  'tampa-2': ['DE1', 'DT1', 'DT2', 'DE2', 'MLB', 'OLB1', 'OLB2', 'CB1', 'FS', 'SS', 'CB2'],
+}
+
+export function getFormationSlots(formation: DefensiveFormation) {
+  return FORMATION_SLOTS[formation].map((id) => ({ id, ...SLOT_DEFINITIONS[id] }))
+}
+
+export function getStarterSlots(formation: DefensiveFormation): string[] {
+  return getFormationSlots(formation).map(({ id }) => id)
 }
 
 export const DEFAULT_FORMATION: DefensiveFormation = '4-3'
 export const STARTER_SLOTS = getStarterSlots(DEFAULT_FORMATION)
-export const ROSTER_LIMIT = 14
+export const ROSTER_LIMIT = 17
 
 export function nextWednesday(from = new Date()) {
   const date = new Date(from)
@@ -39,18 +76,9 @@ function teamForPick(pickNumber: number): 'you' | 'opponent' {
 }
 
 export function compatibleSlot(player: NflPlayer, slot: string) {
-  const position = player.position.toUpperCase()
-  if (slot === 'FLEX') return true
-  if (slot.startsWith('DE')) return ['DE', 'EDGE', 'DL'].includes(position)
-  if (slot === 'NT' || slot.startsWith('DT')) return ['DT', 'NT', 'DL'].includes(position)
-  if (slot.startsWith('MLB')) return ['MLB', 'LB', 'ILB'].includes(position)
-  if (slot.startsWith('ILB')) return ['ILB', 'LB', 'MLB'].includes(position)
-  if (slot.startsWith('OLB')) return ['OLB', 'LB', 'EDGE'].includes(position)
-  if (slot.startsWith('CB') || slot === 'NICKEL' || slot === 'DIME') return ['CB', 'DB'].includes(position)
-  if (slot === 'FS') return ['FS', 'S', 'SAF', 'DB'].includes(position)
-  if (slot === 'SS') return ['SS', 'S', 'SAF', 'DB'].includes(position)
-  if (slot.startsWith('LB') || slot === 'OLB') return player.group === 'LB'
-  return false
+  if (!isFormationSlot(slot)) return false
+  const definition = SLOT_DEFINITIONS[slot]
+  return definition.positions.includes(player.position.trim().toUpperCase())
 }
 
 function firstOpenSlot(player: NflPlayer, roster: RosterEntry[], formation: DefensiveFormation) {

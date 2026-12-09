@@ -16,7 +16,7 @@ export const leagues = pgTable('leagues', {
   season: integer('season').notNull(),
   currentWeek: integer('current_week').notNull().default(1),
   teamLimit: integer('team_limit').notNull().default(10),
-  rosterLimit: integer('roster_limit').notNull().default(14),
+  rosterLimit: integer('roster_limit').notNull().default(17),
   formation: text('formation').notNull().default('4-3'),
   draftStatus: text('draft_status').notNull().default('scheduled'),
   nextDraftAt: timestamp('next_draft_at', { withTimezone: true }).notNull(),

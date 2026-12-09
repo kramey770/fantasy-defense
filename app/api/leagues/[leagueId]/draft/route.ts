@@ -169,8 +169,7 @@ export async function POST(request: Request, { params }: RouteContext) {
         if (!entry) throw new Error('That player is not on your roster.')
         if (action.slot !== null) {
           const slots = getStarterSlots(member.formation as DefensiveFormation)
-          const group = entry.player.group
-          if (!slots.includes(action.slot) || !action.slot.startsWith(group)) throw new Error('That player is not eligible for this slot.')
+          if (!slots.includes(action.slot) || !compatibleSlot(entry.player, action.slot)) throw new Error('That player is not eligible for this slot.')
           const [taken] = await tx.select({ id: leagueRosterEntries.id }).from(leagueRosterEntries).where(and(
             eq(leagueRosterEntries.leagueId, leagueId),
             eq(leagueRosterEntries.week, league.currentWeek),
