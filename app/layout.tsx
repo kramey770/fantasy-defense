@@ -1,5 +1,6 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
+import { cookies } from 'next/headers'
 import { Barlow_Condensed, Inter } from 'next/font/google'
 import './globals.css'
 
@@ -21,17 +22,19 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
-  colorScheme: 'light',
-  themeColor: '#1769FF',
+  colorScheme: 'light dark',
+  themeColor: '#28549a',
 }
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  const theme = (await cookies()).get('famous-theme')?.value === 'dark' ? 'dark' : 'light'
+
   return (
-    <html lang="en">
+    <html lang="en" className="bg-background" data-theme={theme}>
       <body className={`${inter.variable} ${barlowCondensed.variable} antialiased`}>
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}
