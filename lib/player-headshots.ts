@@ -14,3 +14,21 @@ export function getPlayerHeadshotUrl(
   }
   return player.headshot ?? player.headshotWithBackground ?? player.headshotNoBackground ?? null
 }
+
+export function getPlayerHeadshotCandidates(
+  player: NflPlayer,
+  variant: PlayerHeadshotVariant = 'preferred',
+): string[] {
+  const providerCandidates = variant === 'no-background'
+    ? [player.headshotNoBackground, player.headshot, player.headshotWithBackground]
+    : variant === 'with-background'
+      ? [player.headshotWithBackground, player.headshot, player.headshotNoBackground]
+      : [player.headshot, player.headshotWithBackground, player.headshotNoBackground]
+  const sleeperCandidate = player.sleeperPlayerId
+    ? `/api/player-images/sleeper/${encodeURIComponent(player.sleeperPlayerId)}`
+    : player.sleeperPlayerId === undefined
+      ? `/api/player-images/player/${encodeURIComponent(player.id)}`
+      : null
+
+  return [...new Set([sleeperCandidate, ...providerCandidates].filter((url): url is string => Boolean(url)))]
+}

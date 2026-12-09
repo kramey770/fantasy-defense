@@ -9,6 +9,18 @@ export const mockLeagueState = pgTable('famous_mock_league_state', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
 
+export const sleeperPlayerPhotoMappings = pgTable('sleeper_player_photo_mappings', {
+  sportsDataPlayerId: text('sportsdata_player_id').primaryKey(),
+  sleeperPlayerId: text('sleeper_player_id').notNull(),
+  matchMethod: text('match_method').notNull(),
+  playerName: text('player_name').notNull(),
+  team: text('team').notNull(),
+  positionGroup: text('position_group').notNull(),
+  imageAvailable: boolean('image_available'),
+  imageCheckedAt: timestamp('image_checked_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const leagues = pgTable('leagues', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: text('name').notNull(),

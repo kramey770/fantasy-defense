@@ -20,8 +20,23 @@ import {
   type SportsDataIOHeadshot,
   type SportsDataIORecord,
 } from '@/lib/sportsdataio'
+import {
+  describeSleeperPhotoMappingError,
+  loadSleeperPlayerPhotoMappings,
+  syncSleeperPlayerPhotoMappings,
+  type StoredSleeperPlayerPhotoMapping,
+} from '@/lib/db/sleeper-player-photo-mappings'
+import {
+  buildSleeperPlayerImageIndex,
+  getSleeperPlayerPhotoMapping,
+  parseSleeperPlayerDirectory,
+  withSleeperPlayerMapping,
+  type SleeperPlayerRecord,
+} from '@/lib/sleeper-player-images'
+import { isLeagueDbConfigured } from '@/lib/db'
 
 export const revalidate = 21600
+export const dynamic = 'force-dynamic'
 
 type PlayerSeasonStats = {
   stats: DefensiveStats
@@ -29,7 +44,7 @@ type PlayerSeasonStats = {
 }
 
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'Unknown SportsDataIO error'
+  return error instanceof Error ? error.message : 'Unknown player-data provider error'
 }
 
 async function fetchCachedSportsDataIOHeadshots(apiKey: string, playerIds: string[]) {
@@ -50,6 +65,28 @@ async function fetchCachedSportsDataIOHeadshots(apiKey: string, playerIds: strin
 
   return new Map(Object.entries(await loadHeadshots([...new Set(playerIds)].sort())))
 }
+
+async function loadSleeperPlayerDirectory(): Promise<SleeperPlayerRecord[]> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 15_000)
+  try {
+    const response = await fetch('https://api.sleeper.app/v1/players/nfl', {
+      next: { revalidate: 21600 },
+      signal: controller.signal,
+    })
+    if (!response.ok) throw new Error(`Sleeper NFL players returned ${response.status}`)
+    const payload: unknown = await response.json()
+    return parseSleeperPlayerDirectory(payload)
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+const fetchCachedSleeperPlayerDirectory = unstable_cache(
+  loadSleeperPlayerDirectory,
+  ['sleeper-nfl-player-directory-v1'],
+  { revalidate: 21600 },
+)
 
 function isPlayed(record: SportsDataIORecord) {
   return record.Played !== false && record.Played !== 0 && record.Played !== '0' && record.Played !== 'false'
@@ -150,13 +187,14 @@ export async function GET() {
       const position = sportsDataText(record, 'Position')
       return id && getDefensivePositionGroup(position ?? undefined) ? [id] : []
     }))].sort()
-    const [headshotsResult, statsResults] = await Promise.all([
+    const [headshotsResult, statsResults, sleeperPlayersResult] = await Promise.all([
       Promise.allSettled([fetchCachedSportsDataIOHeadshots(apiKey, playerIds)]).then(([result]) => result),
       Promise.allSettled(
         Array.from({ length: statsWeekLimit }, (_, index) =>
           fetchSportsDataIO(`stats/json/PlayerGameStatsByWeek/${season}REG/${index + 1}`, apiKey, 21600),
         ),
       ),
+      Promise.allSettled([fetchCachedSleeperPlayerDirectory()]).then(([result]) => result),
     ])
     const headshotsByPlayerId: Map<string, SportsDataIOHeadshot> = headshotsResult.status === 'fulfilled'
       ? headshotsResult.value
@@ -165,6 +203,12 @@ export async function GET() {
       console.error('Failed to load SportsDataIO NFL headshots; using player-feed image URLs when available:', errorMessage(headshotsResult.reason))
     } else if (headshotsByPlayerId.size < playerIds.length) {
       console.error(`SportsDataIO NFL headshots contained no usable image URLs for ${playerIds.length - headshotsByPlayerId.size} defensive players; using player-feed image URLs when available.`)
+    }
+    const sleeperPlayerImageIndex = sleeperPlayersResult.status === 'fulfilled'
+      ? buildSleeperPlayerImageIndex(sleeperPlayersResult.value)
+      : buildSleeperPlayerImageIndex([])
+    if (sleeperPlayersResult.status === 'rejected') {
+      console.error('Failed to load Sleeper NFL player images; using SportsDataIO photos and the app fallback:', errorMessage(sleeperPlayersResult.reason))
     }
     const weeklyStats = statsResults.flatMap((result) => result.status === 'fulfilled' ? result.value : [])
     const statsFailures = statsResults.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -176,7 +220,7 @@ export async function GET() {
     if (statsError) console.error('Failed to load SportsDataIO weekly NFL stats:', statsError)
     const statsData = statsResults.length ? buildPlayerStats(weeklyStats) : null
 
-    const players: NflPlayer[] = playersResult.value.flatMap((record) => {
+    const basePlayers: NflPlayer[] = playersResult.value.flatMap((record) => {
       const id = sportsDataText(record, 'PlayerID')
       const playerStats = id ? statsData?.byPlayerId.get(id) : undefined
       const weeklyStats = playerStats
@@ -185,6 +229,35 @@ export async function GET() {
       const player = mapSportsDataIOPlayer(record, playerStats?.stats, weeklyStats, id ? headshotsByPlayerId.get(id) : null)
       return player ? [player] : []
     }).sort((a, b) => a.name.localeCompare(b.name))
+    const livePlayers = sleeperPlayersResult.status === 'fulfilled'
+      ? basePlayers.map((player) => withSleeperPlayerMapping(player, sleeperPlayerImageIndex))
+      : basePlayers
+    let persistedMappings = new Map<string, StoredSleeperPlayerPhotoMapping>()
+    if (isLeagueDbConfigured) {
+      try {
+        persistedMappings = sleeperPlayersResult.status === 'fulfilled'
+          ? await syncSleeperPlayerPhotoMappings(livePlayers.flatMap((player) => {
+            const mapping = getSleeperPlayerPhotoMapping(player, sleeperPlayerImageIndex)
+            return mapping ? [mapping] : []
+          }))
+          : await loadSleeperPlayerPhotoMappings(playerIds)
+      } catch (error) {
+        console.error('Failed to sync Sleeper player photo mappings; using live provider matches:', describeSleeperPhotoMappingError(error))
+      }
+    }
+    const players = livePlayers.map((player) => {
+      const persisted = persistedMappings.get(player.id)
+      if (sleeperPlayersResult.status === 'fulfilled') {
+        const recentlyUnavailable = persisted?.imageAvailable === false
+          && persisted.imageCheckedAt !== null
+          && Date.now() - persisted.imageCheckedAt.getTime() < 24 * 60 * 60 * 1000
+        return {
+          ...player,
+          sleeperPlayerId: recentlyUnavailable ? null : player.sleeperPlayerId ?? null,
+        }
+      }
+      return persisted ? { ...player, sleeperPlayerId: persisted.sleeperPlayerId } : player
+    })
 
     const matchups = schedule ? buildNflMatchups(schedule, statsData?.performances ?? [], season) : null
     const matchupError = scheduleError

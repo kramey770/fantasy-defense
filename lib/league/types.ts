@@ -72,6 +72,7 @@ export type NflPlayer = {
   headshot: string | null
   headshotWithBackground?: string | null
   headshotNoBackground?: string | null
+  sleeperPlayerId?: string | null
   height: string | null
   weight: number | null
   age: number | null

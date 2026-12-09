@@ -1,10 +1,12 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
+import Script from 'next/script'
 import { Barlow_Condensed, Inter } from 'next/font/google'
 import './globals.css'
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 const barlowCondensed = Barlow_Condensed({ subsets: ['latin'], weight: ['700', '800'], variable: '--font-display' })
+const themeBootstrap = `(()=>{const root=document.documentElement;let preference='system';try{const saved=localStorage.getItem('famous-theme-preference');if(saved==='system'||saved==='light'||saved==='dark')preference=saved}catch{}const dark=preference==='dark'||(preference==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light'})()`
 
 export const metadata: Metadata = {
   title: 'Famous — Weekly IDP Fantasy Football',
@@ -20,8 +22,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  colorScheme: 'light',
   themeColor: '#1769FF',
 }
 
@@ -31,7 +31,8 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <Script id="famous-theme-bootstrap" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
       <body className={`${inter.variable} ${barlowCondensed.variable} antialiased`}>
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}
