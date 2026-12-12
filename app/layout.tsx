@@ -6,7 +6,7 @@ import './globals.css'
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 const barlowCondensed = Barlow_Condensed({ subsets: ['latin'], weight: ['700', '800'], variable: '--font-display' })
-const themeBootstrap = `(()=>{const root=document.documentElement;let preference='system';try{const saved=localStorage.getItem('famous-theme-preference');if(saved==='system'||saved==='light'||saved==='dark')preference=saved}catch{}const dark=preference==='dark'||(preference==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light'})()`
+const themeBootstrap = `(()=>{const root=document.documentElement;let preference='dark';try{const saved=localStorage.getItem('famous-theme-preference');if(saved==='system'||saved==='light'||saved==='dark')preference=saved}catch{}const dark=preference==='dark'||(preference==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=dark?'dark':'light'})()`
 
 export const metadata: Metadata = {
   title: 'Famous — Weekly IDP Fantasy Football',
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  themeColor: '#1769FF',
+  themeColor: '#041E42',
 }
 
 export default function RootLayout({
@@ -32,7 +32,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <Script id="famous-theme-bootstrap" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+      <head>
+        <Script id="famous-theme-bootstrap" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+      </head>
       <body className={`${inter.variable} ${barlowCondensed.variable} antialiased`}>
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}

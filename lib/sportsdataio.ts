@@ -174,9 +174,10 @@ export async function fetchSportsDataIO(
   const timeout = setTimeout(() => controller.abort(), 15_000)
   let response: Response
   try {
+    const oversizedResponse = path.startsWith('scores/json/PlayersByAvailable') || path.startsWith('stats/json/PlayerGameStatsByWeek')
     response = await fetch(`https://api.sportsdata.io/v3/nfl/${path}`, {
       headers: { 'Ocp-Apim-Subscription-Key': apiKey },
-      next: { revalidate },
+      ...(oversizedResponse ? { cache: 'no-store' as const } : { next: { revalidate } }),
       signal: controller.signal,
     })
   } finally {

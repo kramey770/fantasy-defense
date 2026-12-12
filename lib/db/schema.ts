@@ -43,8 +43,8 @@ export const leagueMembers = pgTable('league_members', {
   userId: text('user_id').notNull(),
   displayName: text('display_name').notNull(),
   teamName: text('team_name').notNull(),
-  primaryColor: text('primary_color').notNull().default('#1769ff'),
-  secondaryColor: text('secondary_color').notNull().default('#ffd43b'),
+  primaryColor: text('primary_color').notNull().default('#041e42'),
+  secondaryColor: text('secondary_color').notNull().default('#b7cbdc'),
   role: text('role').notNull().default('manager'),
   formation: text('formation').notNull().default('4-3'),
   wins: integer('wins').notNull().default(0),
@@ -60,9 +60,9 @@ export const leagueMembers = pgTable('league_members', {
 
 export const leagueMemberCustomizations = pgTable('league_member_customizations', {
   memberId: uuid('member_id').primaryKey().references(() => leagueMembers.id, { onDelete: 'cascade' }),
-  primaryColor: text('primary_color').notNull().default('#1769ff'),
-  secondaryColor: text('secondary_color').notNull().default('#ffd43b'),
-  accentColor: text('accent_color').notNull().default('#e85d3f'),
+  primaryColor: text('primary_color').notNull().default('#041e42'),
+  secondaryColor: text('secondary_color').notNull().default('#b7cbdc'),
+  accentColor: text('accent_color').notNull().default('#0a2a53'),
   tagline: text('tagline'),
   teamImagePath: text('team_image_path'),
   featuredPlayerIds: text('featured_player_ids').array().$type<(string | null)[]>().notNull().default(sql`'{}'::text[]`),

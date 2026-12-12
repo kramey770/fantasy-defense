@@ -14,7 +14,7 @@ export function PlayerPhoto({
   const imageUrls = getPlayerHeadshotCandidates(player, variant)
   const imageUrl = imageUrls[0]
   return <span className={`player-photo ${large ? 'player-photo-large' : ''}`}>
-    <UserRound className="player-photo-fallback" size={large ? 25 : 16} aria-hidden="true" />
+    <UserRound className="player-photo-fallback" size={large ? 48 : 24} aria-hidden="true" />
     {imageUrl && <img
       key={`${player.id}:${variant}:${imageUrls.join('|')}`}
       src={imageUrl}

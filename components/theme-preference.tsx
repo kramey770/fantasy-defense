@@ -19,7 +19,7 @@ function applyTheme(preference: ThemePreference) {
 }
 
 export function ThemePreferenceControl() {
-  const [preference, setPreference] = useState<ThemePreference>('system')
+  const [preference, setPreference] = useState<ThemePreference>('dark')
   const [storageError, setStorageError] = useState(false)
   const preferenceRef = useRef(preference)
 
@@ -31,7 +31,7 @@ export function ThemePreferenceControl() {
       setStorageError(true)
     }
 
-    const initialPreference = isThemePreference(storedPreference) ? storedPreference : 'system'
+    const initialPreference = isThemePreference(storedPreference) ? storedPreference : 'dark'
     preferenceRef.current = initialPreference
     setPreference(initialPreference)
     applyTheme(initialPreference)

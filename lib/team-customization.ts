@@ -41,9 +41,9 @@ export const TEAM_IMAGE_LIBRARY = [
 ] as const
 
 export const DEFAULT_TEAM_CUSTOMIZATION = {
-  primaryColor: '#1769ff',
-  secondaryColor: '#ffd43b',
-  accentColor: '#e85d3f',
+  primaryColor: '#041e42',
+  secondaryColor: '#b7cbdc',
+  accentColor: '#0a2a53',
   tagline: null,
   teamImagePath: null,
   featuredPlayerIds: [] as (string | null)[],

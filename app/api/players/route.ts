@@ -201,8 +201,6 @@ export async function GET() {
       : new Map()
     if (headshotsResult.status === 'rejected') {
       console.error('Failed to load SportsDataIO NFL headshots; using player-feed image URLs when available:', errorMessage(headshotsResult.reason))
-    } else if (headshotsByPlayerId.size < playerIds.length) {
-      console.error(`SportsDataIO NFL headshots contained no usable image URLs for ${playerIds.length - headshotsByPlayerId.size} defensive players; using player-feed image URLs when available.`)
     }
     const sleeperPlayerImageIndex = sleeperPlayersResult.status === 'fulfilled'
       ? buildSleeperPlayerImageIndex(sleeperPlayersResult.value)
