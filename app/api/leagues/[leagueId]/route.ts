@@ -7,7 +7,7 @@ import { leagueDraftPicks, leagueMatchups, leagueMemberCustomizations, leagueMem
 import { compatibleSlot, getStarterSlots } from '@/lib/league/state'
 import { buildRoundRobinPairings } from '@/lib/league/scheduling'
 import { AVAILABLE_PLAYER_STATS, DEFAULT_LEAGUE_SCORING, leagueScoringEnableKey } from '@/lib/league/scoring'
-import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, getDefaultTeamImagePath, isTeamHexColor, isTeamImageLibraryPath, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
+import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, getDefaultLeagueTeamAppearance, isTeamHexColor, isTeamImageLibraryPath, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
 import type { DefensiveFormation } from '@/lib/league/types'
 
 export const dynamic = 'force-dynamic'
@@ -81,7 +81,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
       pointsFor: leagueMembers.pointsFor,
       pointsAgainst: leagueMembers.pointsAgainst,
     }).from(leagueMembers).where(eq(leagueMembers.leagueId, leagueId)).orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.id))
-    const [roster, picks, matchups] = await Promise.all([
+    const [roster, picks, matchups, rosterHistory] = await Promise.all([
       db.select({
         memberId: leagueRosterEntries.memberId,
         playerId: leagueRosterEntries.playerId,
@@ -99,12 +99,22 @@ export async function GET(_request: Request, { params }: RouteContext) {
       db.select().from(leagueMatchups)
         .where(eq(leagueMatchups.leagueId, leagueId))
         .orderBy(asc(leagueMatchups.week)),
+      db.select({
+        week: leagueRosterEntries.week,
+        memberId: leagueRosterEntries.memberId,
+        playerId: leagueRosterEntries.playerId,
+        slot: leagueRosterEntries.slot,
+      }).from(leagueRosterEntries)
+        .where(eq(leagueRosterEntries.leagueId, leagueId))
+        .orderBy(asc(leagueRosterEntries.week)),
     ])
     const currentMember = members.find((member) => member.id === membership.id)
+    const currentMemberSlot = members.findIndex((member) => member.id === membership.id) + 1
+    const currentAppearance = getDefaultLeagueTeamAppearance(currentMemberSlot)
     let customization: TeamCustomization = {
       ...DEFAULT_TEAM_CUSTOMIZATION,
-      primaryColor: currentMember?.primaryColor ?? DEFAULT_TEAM_CUSTOMIZATION.primaryColor,
-      secondaryColor: currentMember?.secondaryColor ?? DEFAULT_TEAM_CUSTOMIZATION.secondaryColor,
+      primaryColor: currentMember?.primaryColor ?? currentAppearance.primaryColor,
+      secondaryColor: currentMember?.secondaryColor ?? currentAppearance.secondaryColor,
     }
     let customizationWarning: string | null = null
     let memberCustomizations: { memberId: string; teamImagePath: string | null }[] = []
@@ -121,12 +131,12 @@ export async function GET(_request: Request, { params }: RouteContext) {
       console.error('Team customization table is missing; apply migration 0006_team_customizations.sql.')
       customizationWarning = 'Team customization storage is unavailable. Apply database migration 0006_team_customizations.sql to enable team editing.'
     }
-    customization.teamImagePath ??= getDefaultTeamImagePath(membership.id)
+    customization.teamImagePath ??= currentAppearance.teamImagePath
     return NextResponse.json({
       league,
-      members: members.map((member) => ({
+      members: members.map((member, index) => ({
         ...member,
-        teamImagePath: memberCustomizations.find((saved) => saved.memberId === member.id)?.teamImagePath ?? getDefaultTeamImagePath(member.id),
+        teamImagePath: memberCustomizations.find((saved) => saved.memberId === member.id)?.teamImagePath ?? getDefaultLeagueTeamAppearance(index + 1).teamImagePath,
         roster: roster.filter((entry) => entry.memberId === member.id),
         picks: picks.filter((pick) => pick.memberId === member.id),
       })),
@@ -136,6 +146,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
       customization,
       customizationWarning,
       matchups,
+      rosterHistory,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     console.error('Failed to load league:', error)

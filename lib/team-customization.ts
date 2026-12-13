@@ -59,6 +59,30 @@ export const DEFAULT_TEAM_CUSTOMIZATION = {
   featuredPlayerIds: [] as (string | null)[],
 }
 
+const DEFAULT_LEAGUE_TEAM_APPEARANCES = [
+  { primaryColor: '#146B3A', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/green-helmet.png' },
+  { primaryColor: '#B51F32', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/red-helmet.png' },
+  { primaryColor: '#B72568', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-29-hot-pink.png' },
+  { primaryColor: '#063A79', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/blue-helmet.png' },
+  { primaryColor: '#B95114', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-03-tangerine.png' },
+  { primaryColor: '#087A78', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-17-teal.png' },
+  { primaryColor: '#563179', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-25-purple.png' },
+  { primaryColor: '#087E9E', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-19-cyan.png' },
+  { primaryColor: '#394386', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-21-indigo.png' },
+  { primaryColor: '#792A4B', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-31-raspberry.png' },
+  { primaryColor: '#3D6F28', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-10-apple.png' },
+  { primaryColor: '#98401D', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-02-vermilion.png' },
+  { primaryColor: '#16706C', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-18-turquoise.png' },
+  { primaryColor: '#70405F', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-26-plum.png' },
+  { primaryColor: '#28747D', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-20-sky-blue.png' },
+  { primaryColor: '#A32E51', secondaryColor: '#FFFFFF', teamImagePath: '/team-image-library/helmet-30-rose.png' },
+] as const
+
+export function getDefaultLeagueTeamAppearance(teamNumber: number) {
+  const index = Number.isInteger(teamNumber) && teamNumber > 0 ? teamNumber - 1 : 0
+  return DEFAULT_LEAGUE_TEAM_APPEARANCES[index % DEFAULT_LEAGUE_TEAM_APPEARANCES.length]
+}
+
 export type TeamCustomization = {
   primaryColor: string
   secondaryColor: string

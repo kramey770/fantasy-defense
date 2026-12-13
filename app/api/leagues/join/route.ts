@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import { getCurrentAuthUser } from '@/lib/auth/session'
 import { db, isLeagueDbConfigured } from '@/lib/db'
 import { leagueInvites, leagueMembers, leagues } from '@/lib/db/schema'
+import { getDefaultLeagueTeamAppearance } from '@/lib/team-customization'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,14 +41,19 @@ export async function POST(request: Request) {
       if (league.draftStatus !== 'scheduled') throw new Error('This league is not accepting managers during an active or completed draft.')
       const [existing] = await tx.select({ id: leagueMembers.id }).from(leagueMembers).where(and(eq(leagueMembers.leagueId, league.id), eq(leagueMembers.userId, user.id))).limit(1)
       if (existing) throw new Error('You are already a member of this league.')
-      const members = await tx.select({ id: leagueMembers.id }).from(leagueMembers).where(eq(leagueMembers.leagueId, league.id))
+      const members = await tx.select({ id: leagueMembers.id }).from(leagueMembers)
+        .where(eq(leagueMembers.leagueId, league.id))
+        .orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.id))
       if (members.length >= league.teamLimit) throw new Error('This league is full.')
+      const appearance = getDefaultLeagueTeamAppearance(members.length + 1)
       const [joined] = await tx.insert(leagueMembers).values({
         leagueId: league.id,
         userId: user.id,
         displayName: user.name,
         teamName,
         role: 'manager',
+        primaryColor: appearance.primaryColor,
+        secondaryColor: appearance.secondaryColor,
       }).returning()
       if (!joined) throw new Error('Could not join this league.')
       await tx.update(leagueInvites)

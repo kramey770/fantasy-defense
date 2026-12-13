@@ -3,18 +3,19 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import useSWR, { mutate } from 'swr'
 import { createClient } from '@/lib/auth/client'
-import { Activity, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, Check, ChevronDown, ClipboardList, Clock3, ImagePlus, MessageCircle, Newspaper, Pencil, Palette, Search, Send, Settings2, Shield, Trash2, TrendingUp, Upload, UserRound, Users, X } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpRight, BarChart3, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Clock3, ImagePlus, MessageCircle, Newspaper, Pencil, Palette, Search, Send, Settings2, Shield, Trash2, TrendingUp, Upload, UserRound, Users, X } from 'lucide-react'
 import { defensiveStatCatalog } from '@/lib/defensive-stat-catalog'
 import { AVAILABLE_PLAYER_STATS, buildLeagueScoringSettings, getEnabledPlayerStatKeys, IDP_SCORING_RULES, type IdpScoringRule } from '@/lib/league/scoring'
 import { NFL_TEAMS, getNflTeam } from '@/lib/nfl-teams'
 import { applyLeagueAction, compatibleSlot, createInitialLeague, DEFAULT_FORMATION, ROSTER_LIMIT, STARTER_SLOTS, getFormationSlotLabel, getFormationSlots, getNextPickTeam, getStarterSlots, sortFormationSlotsForDisplay } from '@/lib/league/state'
 import { calculateIdpPoints } from '@/lib/league/matchups'
 import { getCurrentMemberStreak } from '@/lib/league/team-record'
+import { buildLeagueAchievements, type LeagueAchievement } from '@/lib/league/achievements'
 import type { DefensiveFormation, DefensivePositionGroup, DefensiveStats, LeagueAction, LeagueState, MockTeam, NflMatchupData, NflPlayer, NflTeamMatchup, RosterEntry, WeeklyPlayerStats } from '@/lib/league/types'
 import { PlayerPhoto } from '@/components/player-photo'
 import MyTeamFormationVisual from '@/components/my-team-formation-visual'
 import { ThemePreferenceControl } from '@/components/theme-preference'
-import { DEFAULT_TEAM_CUSTOMIZATION, getDefaultTeamImagePath, isTeamHexColor, isTeamImageLibraryPath, TEAM_IMAGE_BUCKET, TEAM_IMAGE_PICKER_LIBRARY, TEAM_IMAGE_MAX_BYTES, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
+import { DEFAULT_TEAM_CUSTOMIZATION, getDefaultLeagueTeamAppearance, getDefaultTeamImagePath, isTeamHexColor, isTeamImageLibraryPath, TEAM_IMAGE_BUCKET, TEAM_IMAGE_PICKER_LIBRARY, TEAM_IMAGE_MAX_BYTES, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
 import { formatNumber } from '@/lib/utils'
 
 type View = 'league-home' | 'matchups' | 'team' | 'draft' | 'players' | 'teams' | 'activity' | 'transactions' | 'chat' | 'league-history' | 'league-settings' | 'lm-tools' | 'standings' | 'league-members' | 'league-rosters' | 'message-board' | 'watch-list' | 'draft-trends' | 'projections' | 'player-news' | 'opposing-team'
@@ -44,6 +45,7 @@ type ManagedLeagueDetails = {
   customization: TeamCustomization
   customizationWarning: string | null
   matchups: { id: string; week: number; homeMemberId: string; awayMemberId: string; homePoints: number; awayPoints: number; isFinal: boolean }[]
+  rosterHistory: { week: number; memberId: string; playerId: string; slot: string | null }[]
 }
 type PlayerResponse = {
   season: number
@@ -69,7 +71,45 @@ type PlayerStatsHistoryResponse = {
 }
 type LeagueNewsArticle = { id: string; headline: string; description: string; published: string | null; image: string | null; url: string }
 type LeagueChatMessage = { id: string; memberId: string; message: string; createdAt: string; displayName: string; teamName: string; primaryColor: string; secondaryColor: string }
-type LeagueHomeTeam = { id: string; displayName: string; teamName: string; primaryColor: string; secondaryColor: string; teamImagePath: string | null; wins: number; losses: number; ties: number; pointsFor: number; pointsAgainst: number; roster: RosterEntry[] }
+type LeagueHomeTeam = { id: string; displayName: string; teamName: string; primaryColor: string; secondaryColor: string; teamImagePath: string | null; wins: number; losses: number; ties: number; pointsFor: number; pointsAgainst: number; roster: RosterEntry[]; isVacant?: boolean }
+
+function addVacantLeagueTeams(teams: LeagueHomeTeam[], teamLimit: number): LeagueHomeTeam[] {
+  const vacancies = Math.max(0, teamLimit - teams.length)
+  const names = new Set(teams.map((team) => team.teamName.toLowerCase()))
+  const openTeams: LeagueHomeTeam[] = []
+  let number = teams.length + 1
+
+  while (openTeams.length < vacancies) {
+    const teamNumber = number++
+    const teamName = `Team ${teamNumber}`
+    if (names.has(teamName.toLowerCase())) continue
+    const appearance = getDefaultLeagueTeamAppearance(teamNumber)
+    openTeams.push({
+      id: `open-team-${teamName.replace(/\s+/g, '-').toLowerCase()}`,
+      displayName: 'Awaiting manager',
+      teamName,
+      primaryColor: appearance.primaryColor,
+      secondaryColor: appearance.secondaryColor,
+      teamImagePath: appearance.teamImagePath,
+      wins: 0,
+      losses: 0,
+      ties: 0,
+      pointsFor: 0,
+      pointsAgainst: 0,
+      roster: [],
+      isVacant: true,
+    })
+  }
+
+  return [...teams, ...openTeams]
+}
+
+function sortLeagueHomeTeams(teams: LeagueHomeTeam[]) {
+  return teams.slice().sort((left, right) => {
+    if (left.isVacant !== right.isVacant) return left.isVacant ? 1 : -1
+    return right.wins - left.wins || right.pointsFor - left.pointsFor || left.teamName.localeCompare(right.teamName)
+  })
+}
 type PlayerSort =
   | 'points' | 'pointsPerGame' | 'matchup' | 'rank' | 'name' | 'team' | 'position'
   | 'injuryStatus' | 'age' | 'weight' | 'number' | 'college' | 'height' | 'group'
@@ -197,6 +237,7 @@ const TEAM_COLOR_PRESETS = [
 
 function getTeamImageUrl(path: string | null) {
   if (!path) return '/team-helmet.svg'
+  if (path === '/team-helmet.svg') return path
   if (isTeamImageLibraryPath(path)) return path
   return createClient().storage.from(TEAM_IMAGE_BUCKET).getPublicUrl(path).data.publicUrl
 }
@@ -622,13 +663,60 @@ function LeagueHomeChat({ messages, currentMemberId, error, onSend }: { messages
   </section>
 }
 
-function LeagueHomeDashboard({ leagueName, season, week, teamLimit, teams, currentMemberId, freeAgents, articles, articlesLoading, articlesError, chatMessages, chatError, onSendMessage, onOpenPlayer, onNavigate }: {
+function LeagueAchievementRail({ achievements, teams }: { achievements: LeagueAchievement[]; teams: LeagueHomeTeam[] }) {
+  const railRef = useRef<HTMLDivElement>(null)
+  const [canScrollBack, setCanScrollBack] = useState(false)
+  const [canScrollForward, setCanScrollForward] = useState(false)
+
+  useEffect(() => {
+    const rail = railRef.current
+    if (!rail) return
+    const updateControls = () => {
+      setCanScrollBack(rail.scrollLeft > 2)
+      setCanScrollForward(rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 2)
+    }
+    updateControls()
+    rail.addEventListener('scroll', updateControls, { passive: true })
+    const observer = new ResizeObserver(updateControls)
+    observer.observe(rail)
+    return () => {
+      rail.removeEventListener('scroll', updateControls)
+      observer.disconnect()
+    }
+  }, [achievements.length])
+
+  const scroll = (direction: -1 | 1) => railRef.current?.scrollBy({
+    left: direction * Math.max(railRef.current.clientWidth * 0.78, 260),
+    behavior: 'smooth',
+  })
+  const teamsById = new Map(teams.map((team) => [team.id, team]))
+
+  return <section className="league-home-section home-achievements" aria-label="Season accomplishments">
+    <div className="home-section-heading home-achievements-heading"><div><span className="eyebrow">SEASON MOMENTS</span><h2>League accomplishments</h2></div><div className="home-achievement-controls"><button type="button" className="home-achievement-arrow" onClick={() => scroll(-1)} disabled={!canScrollBack} aria-label="Previous accomplishments"><ChevronLeft size={18} /></button><button type="button" className="home-achievement-arrow" onClick={() => scroll(1)} disabled={!canScrollForward} aria-label="More accomplishments"><ChevronRight size={18} /></button></div></div>
+    {achievements.length ? <div className="home-achievement-rail" ref={railRef} tabIndex={0} aria-label="Accomplishments by completed week">
+      {achievements.map((achievement) => {
+        const team = teamsById.get(achievement.teamName)
+          ?? teams.find(({ teamName }) => teamName === achievement.teamName)
+        return <article className={`home-achievement-card home-achievement-${achievement.kind}`} key={achievement.id}>
+          <div className="home-achievement-card-top"><span>WEEK {String(achievement.week).padStart(2, '0')}</span><span>{achievement.title}</span></div>
+          <div className="home-achievement-team"><TeamNameTag name={achievement.teamName} primaryColor={team?.primaryColor} secondaryColor={team?.secondaryColor} imagePath={team?.teamImagePath} /></div>
+          {achievement.playerName && <div className="home-achievement-player"><strong>{achievement.playerName}</strong><span>{achievement.playerPosition} · {achievement.playerPoints?.toFixed(1)} PTS</span></div>}
+          <p>{achievement.detail}</p>
+          {achievement.statLine?.length ? <div className="home-achievement-statline">{achievement.statLine.map((stat) => <span key={stat.label}><strong>{formatNumber(stat.value)}</strong><small>{stat.label}</small></span>)}</div> : <div className="home-achievement-mark" aria-hidden="true"><Shield size={22} /></div>}
+        </article>
+      })}
+    </div> : <div className="home-achievements-empty"><span>AWAITING FINAL SCORES</span><p>Season accomplishments appear as league matchups are finalized.</p></div>}
+  </section>
+}
+
+function LeagueHomeDashboard({ leagueName, season, week, teamLimit, teams, currentMemberId, achievements, freeAgents, articles, articlesLoading, articlesError, chatMessages, chatError, onSendMessage, onOpenPlayer, onNavigate }: {
   leagueName: string
   season: number
   week: number
   teamLimit: number
   teams: LeagueHomeTeam[]
   currentMemberId: string
+  achievements: LeagueAchievement[]
   freeAgents: { player: NflPlayer; projection: number }[]
   articles: LeagueNewsArticle[]
   articlesLoading: boolean
@@ -639,23 +727,22 @@ function LeagueHomeDashboard({ leagueName, season, week, teamLimit, teams, curre
   onOpenPlayer: (player: NflPlayer) => void
   onNavigate: (view: View) => void
 }) {
-  const standings = teams.slice().sort((left, right) => right.wins - left.wins || right.pointsFor - left.pointsFor || left.teamName.localeCompare(right.teamName))
-  const myTeam = teams.find((team) => team.id === currentMemberId)
-  const myRank = standings.findIndex((team) => team.id === currentMemberId) + 1
+  const filledStandings = sortLeagueHomeTeams(teams)
+  const standings = addVacantLeagueTeams(filledStandings, teamLimit)
   const feature = articles[0]
 
   return <div className="league-home-redesign">
     <header className="home-league-hero">
       <div className="home-league-hero-top"><span>FAMOUS <i /> LEAGUE ROOM</span><span>{season} SEASON <b>·</b> WEEK {String(week).padStart(2, '0')}</span></div>
-      <div className="home-league-hero-main"><div><p className="eyebrow">YOUR LEAGUE, RIGHT NOW</p><h1>{leagueName}</h1><p className="home-league-subtitle">{teams.length} of {teamLimit} teams · {myTeam ? `${myTeam.teamName} is ${myTeam.wins}-${myTeam.losses}-${myTeam.ties}` : 'Weekly defensive fantasy league'}</p></div><div className="home-league-actions"><button type="button" className="home-action-primary" onClick={() => onNavigate('team')}><Shield size={16} /> My team</button><button type="button" className="home-action-secondary" onClick={() => onNavigate('matchups')}>Matchups <ArrowUpRight size={15} /></button></div></div>
-      <div className="home-league-stats"><div><span>YOUR PLACE</span><strong>{myRank ? `${myRank}${myRank === 1 ? 'st' : myRank === 2 ? 'nd' : myRank === 3 ? 'rd' : 'th'}` : '—'} <small>/ {teams.length}</small></strong></div><div><span>RECORD</span><strong>{myTeam ? `${myTeam.wins}-${myTeam.losses}-${myTeam.ties}` : '—'}</strong></div><div><span>POINTS FOR</span><strong>{myTeam ? formatNumber(myTeam.pointsFor) : '—'}</strong></div><div><span>ROSTERED</span><strong>{myTeam ? myTeam.roster.length : '—'} <small>/ 17</small></strong></div></div>
+      <div className="home-league-hero-main"><div><p className="eyebrow">YOUR LEAGUE, RIGHT NOW</p><h1>{leagueName}</h1><p className="home-league-subtitle">{teams.length} of {teamLimit} teams joined · Weekly defensive fantasy league</p></div><div className="home-league-actions"><button type="button" className="home-action-primary" onClick={() => onNavigate('team')}><Shield size={16} /> My team</button><button type="button" className="home-action-secondary" onClick={() => onNavigate('matchups')}>Matchups <ArrowUpRight size={15} /></button></div></div>
+      <LeagueAchievementRail achievements={achievements} teams={teams} />
     </header>
 
     <div className="home-dashboard-grid">
       <section className="league-home-section home-standings" aria-label="League standings">
         <div className="home-section-heading"><div><span className="eyebrow">THE RACE</span><h2>League standings</h2></div><span className="home-section-meta">{season} SEASON</span></div>
-        <div className="home-standings-table"><div className="home-standings-head"><span>TEAM</span><span>W-L-T</span><span>PF</span></div>{standings.map((team, index) => <div className={`home-standing-row${team.id === currentMemberId ? ' home-standing-row-mine' : ''}`} key={team.id}>
-          <span className="home-standing-team"><b>{String(index + 1).padStart(2, '0')}</b><TeamNameTag name={team.teamName} primaryColor={team.primaryColor} secondaryColor={team.secondaryColor} imagePath={team.teamImagePath} /></span><span className="home-standing-record">{team.wins}-{team.losses}-{team.ties}</span><strong>{formatNumber(team.pointsFor)}</strong>
+        <div className="home-standings-table"><div className="home-standings-head"><span>TEAM</span><span>W-L-T</span><span>PF</span></div>{standings.map((team, index) => <div className={`home-standing-row${team.id === currentMemberId ? ' home-standing-row-mine' : ''}${team.isVacant ? ' home-standing-row-vacant' : ''}`} key={team.id}>
+          <span className="home-standing-team"><b>{String(index + 1).padStart(2, '0')}</b><TeamNameTag name={team.teamName} primaryColor={team.primaryColor} secondaryColor={team.secondaryColor} imagePath={team.teamImagePath} /></span><span className="home-standing-record">{team.isVacant ? '—' : `${team.wins}-${team.losses}-${team.ties}`}</span><strong>{team.isVacant ? '—' : formatNumber(team.pointsFor)}</strong>
         </div>)}</div>
         <button type="button" className="home-text-link" onClick={() => onNavigate('league-rosters')}>League teams <ArrowRight size={14} /></button>
       </section>
@@ -773,6 +860,32 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
       window.removeEventListener('keydown', handleKeyDown)
     }
   }, [openNavigationMenu])
+  useEffect(() => {
+    const scrollTimeouts = new Map<HTMLElement, number>()
+    const markScrolling = (event: Event) => {
+      const element = event.target === document
+        ? document.documentElement
+        : event.target instanceof HTMLElement
+          ? event.target
+          : null
+      if (!element) return
+      element.classList.add('is-scrolling')
+      const existingTimeout = scrollTimeouts.get(element)
+      if (existingTimeout !== undefined) window.clearTimeout(existingTimeout)
+      scrollTimeouts.set(element, window.setTimeout(() => {
+        element.classList.remove('is-scrolling')
+        scrollTimeouts.delete(element)
+      }, 850))
+    }
+    document.addEventListener('scroll', markScrolling, true)
+    return () => {
+      document.removeEventListener('scroll', markScrolling, true)
+      for (const [element, timeout] of scrollTimeouts) {
+        window.clearTimeout(timeout)
+        element.classList.remove('is-scrolling')
+      }
+    }
+  }, [])
   useEffect(() => {
     if (!manageLeaguesOpen) return
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1532,20 +1645,22 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
       return <LoadingState label="Loading your league home…" />
     }
     const homeTeams: LeagueHomeTeam[] = demoMode
-      ? localLeague.teams.map((team) => ({
+      ? localLeague.teams.map((team, index) => {
+        const appearance = getDefaultLeagueTeamAppearance(index + 1)
+        return ({
         id: team.id,
         displayName: team.manager,
         teamName: team.name,
-        primaryColor: team.primaryColor ?? DEFAULT_TEAM_PRIMARY_COLOR,
-        secondaryColor: team.secondaryColor ?? DEFAULT_TEAM_SECONDARY_COLOR,
-        teamImagePath: getDefaultTeamImagePath(team.id),
+        primaryColor: team.primaryColor ?? appearance.primaryColor,
+        secondaryColor: team.secondaryColor ?? appearance.secondaryColor,
+        teamImagePath: appearance.teamImagePath,
         wins: 0,
         losses: 0,
         ties: 0,
         pointsFor: team.points,
         pointsAgainst: 0,
         roster: team.roster,
-      }))
+      })})
       : (managedLeague?.members ?? []).map((member) => ({
         id: member.id,
         displayName: member.displayName,
@@ -1560,6 +1675,13 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
         pointsAgainst: member.pointsAgainst,
         roster: member.roster.map((entry) => ({ player: freshPlayer(entry.player), slot: entry.slot })),
       }))
+    const achievements = demoMode ? [] : buildLeagueAchievements({
+      matchups: managedLeague?.matchups ?? [],
+      rosters: managedLeague?.rosterHistory ?? [],
+      members: homeTeams.map(({ id, teamName }) => ({ id, teamName })),
+      players,
+      scoring: managedLeague?.league.scoring,
+    })
     const currentMemberId = demoMode ? 'you' : managedLeague?.currentMemberId ?? ''
     const rosteredPlayerIds = new Set(homeTeams.flatMap((team) => team.roster.map((entry) => entry.player.id)))
     const freeAgents = players.map((player) => ({ player, projection: projectedPlayerPoints(player) }))
@@ -1579,6 +1701,7 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
       teamLimit={teamLimit}
       teams={homeTeams}
       currentMemberId={currentMemberId}
+      achievements={achievements}
       freeAgents={freeAgents}
       articles={homeNewsData?.articles ?? []}
       articlesLoading={homeNewsLoading}
@@ -1649,7 +1772,7 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
 
   function renderLeagueManager() {
     const selected = managedLeague
-    const standings = selected?.members.slice().sort((a, b) => b.wins - a.wins || b.pointsFor - a.pointsFor || a.teamName.localeCompare(b.teamName)) ?? []
+    const standings = selected ? sortLeagueHomeTeams(leagueTeamsWithVacancies()) : []
     const currentWeekMatchups = selected?.matchups.filter((matchup) => matchup.week === selected.league.currentWeek) ?? []
     const currentNflWeekComplete = Boolean(selected && playerData?.statsThroughWeek !== null && playerData?.statsThroughWeek !== undefined && playerData.statsThroughWeek >= selected.league.currentWeek && (playerData.matchups.week === null || playerData.matchups.week > selected.league.currentWeek))
     return <div className="screen-stack">
@@ -1661,9 +1784,9 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
         <div className="league-overview-top"><div><span className="eyebrow">{selected.league.season} · WEEK {selected.league.currentWeek}</span><h2>{selected.league.name}</h2><p>{selected.members.length} / {selected.league.teamLimit} managers · weekly redraft · {selected.league.draftStatus}</p></div><div className="league-overview-actions">{selected.currentMemberRole === 'commissioner' && <><button className="button-primary" onClick={createInvite}><Users size={15} /> Create invite</button><button type="button" className="danger-button" onClick={() => void deleteManagedLeague()} disabled={leagueBusy}><Trash2 size={14} /> {leagueBusy ? 'Deleting…' : 'Delete league'}</button></>}</div></div>
         {inviteUrl && <div className="invite-link-panel"><input readOnly value={inviteUrl} aria-label="Shareable invite link" /><button className="subtle-button" onClick={copyInvite}>Copy link</button><small>Expires in 7 days. The link can be used until the league fills.</small></div>}
         <div className="league-rule-strip"><span><Users size={15} /> {selected.members.length} managers</span><span><ClipboardList size={15} /> {selected.league.rosterLimit} weekly picks</span><span><CalendarDays size={15} /> Wednesday redraft</span><span><Shield size={15} /> {selected.formation} lineup</span></div>
-        <div className="managed-league-grid"><section><div className="section-heading"><div><span className="eyebrow">STANDINGS</span><h2>Season records</h2></div></div><div className="standings-table"><div className="standings-header"><span>TEAM</span><span>W-L-T</span><span>PF</span><span>PA</span></div>{standings.map((member, index) => <div className="standings-row" key={member.id}><span className="standings-team-name"><small>{index + 1}</small><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} /></span><span>{member.wins}-{member.losses}-{member.ties}</span><span>{formatNumber(member.pointsFor)}</span><span>{formatNumber(member.pointsAgainst)}</span></div>)}</div></section>
+        <div className="managed-league-grid"><section><div className="section-heading"><div><span className="eyebrow">STANDINGS</span><h2>Season records</h2></div></div><div className="standings-table"><div className="standings-header"><span>TEAM</span><span>W-L-T</span><span>PF</span><span>PA</span></div>{standings.map((member, index) => <div className={`standings-row${member.isVacant ? ' standings-row-vacant' : ''}`} key={member.id}><span className="standings-team-name"><small>{index + 1}</small><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath} />{member.isVacant && <small>Open team</small>}</span><span>{member.isVacant ? '—' : `${member.wins}-${member.losses}-${member.ties}`}</span><span>{member.isVacant ? '—' : formatNumber(member.pointsFor)}</span><span>{member.isVacant ? '—' : formatNumber(member.pointsAgainst)}</span></div>)}</div></section>
           <section><div className="section-heading"><div><span className="eyebrow">SEASON</span><h2>Matchup schedule</h2></div>{selected.currentMemberRole === 'commissioner' && selected.league.draftStatus === 'complete' && currentWeekMatchups.length > 0 && currentWeekMatchups.some((matchup) => !matchup.isFinal) && currentNflWeekComplete && <button className="text-action" onClick={finalizeManagedResults}>Finalize week {selected.league.currentWeek}</button>}</div>{selected.matchups.length ? <div className="league-schedule-list">{selected.matchups.map((matchup) => { const home = selected.members.find((member) => member.id === matchup.homeMemberId); const away = selected.members.find((member) => member.id === matchup.awayMemberId); return <div className="league-schedule-row" key={matchup.id}><small>W{matchup.week}</small>{home ? <TeamNameTag name={home.teamName} primaryColor={home.primaryColor} secondaryColor={home.secondaryColor} /> : <span>Team</span>}<strong>{matchup.isFinal ? `${formatNumber(matchup.homePoints)} — ${formatNumber(matchup.awayPoints)}` : 'vs'}</strong>{away ? <TeamNameTag name={away.teamName} primaryColor={away.primaryColor} secondaryColor={away.secondaryColor} /> : <span>Team</span>}</div> })}</div> : <p className="empty-copy">Weekly matchups are generated when the commissioner starts the draft.</p>}</section></div>
-        <section className="managed-rosters"><div className="section-heading"><div><span className="eyebrow">MANAGERS</span><h2>League teams</h2></div></div>{selected.members.map((member) => <div className="managed-member-row" key={member.id}><span><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} /><small>{member.displayName}{member.role === 'commissioner' ? ' · Commissioner' : ''}</small></span><span>{member.roster.length} rostered</span><span>{member.wins}-{member.losses}-{member.ties}</span></div>)}</section>
+        <section className="managed-rosters"><div className="section-heading"><div><span className="eyebrow">TEAMS</span><h2>League teams</h2></div></div>{standings.map((member) => <div className={`managed-member-row${member.isVacant ? ' managed-member-row-vacant' : ''}`} key={member.id}><span><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath} /><small>{member.isVacant ? 'Awaiting manager' : `${member.displayName}${selected.members.find((entry) => entry.id === member.id)?.role === 'commissioner' ? ' · Commissioner' : ''}`}</small></span><span>{member.isVacant ? 'Open' : `${member.roster.length} rostered`}</span><span>{member.isVacant ? '—' : `${member.wins}-${member.losses}-${member.ties}`}</span></div>)}</section>
       </section>}
       {managedLeagueError && !managedLeague && <section className="panel league-load-error" role="alert"><h2>League information couldn’t load.</h2><p>{managedLeagueError.message}</p><button type="button" className="button-primary" disabled={managedLeagueValidating} onClick={() => { void refreshManagedLeague() }}>{managedLeagueValidating ? 'Reloading…' : 'Try again'} <ArrowRight size={15} /></button></section>}
       {managedLeagueLoading && activeLeagueId && <LoadingState label="Loading league details…" />}
@@ -1933,20 +2056,22 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
   }
 
   function leagueNavigationTeams(): LeagueHomeTeam[] {
-    if (demoMode) return (league?.teams ?? []).map((team) => ({
+    if (demoMode) return (league?.teams ?? []).map((team, index) => {
+      const appearance = getDefaultLeagueTeamAppearance(index + 1)
+      return ({
       id: team.id,
       displayName: team.manager,
       teamName: team.name,
-      primaryColor: team.primaryColor ?? DEFAULT_TEAM_PRIMARY_COLOR,
-      secondaryColor: team.secondaryColor ?? DEFAULT_TEAM_SECONDARY_COLOR,
-      teamImagePath: getDefaultTeamImagePath(team.id),
+      primaryColor: team.primaryColor ?? appearance.primaryColor,
+      secondaryColor: team.secondaryColor ?? appearance.secondaryColor,
+      teamImagePath: appearance.teamImagePath,
       wins: 0,
       losses: 0,
       ties: 0,
       pointsFor: team.points,
       pointsAgainst: 0,
       roster: team.roster.map((entry) => ({ ...entry, player: freshPlayer(entry.player) })),
-    }))
+    })})
     return (managedLeague?.members ?? []).map((member) => ({
       id: member.id,
       displayName: member.displayName,
@@ -1963,22 +2088,30 @@ export default function FamousIdpApp({ user, demoMode = false }: { user: { id: s
     }))
   }
 
+  function leagueTeamLimit() {
+    return demoMode ? 10 : managedLeague?.league.teamLimit ?? leagueNavigationTeams().length
+  }
+
+  function leagueTeamsWithVacancies() {
+    return addVacantLeagueTeams(leagueNavigationTeams(), leagueTeamLimit())
+  }
+
   function renderStandings() {
     if (!demoMode && !managedLeague) return activeLeagueId ? <LoadingState label="Loading league standings…" /> : renderLeagueManager()
-    const standings = leagueNavigationTeams().sort((left, right) => right.wins - left.wins || right.pointsFor - left.pointsFor || left.teamName.localeCompare(right.teamName))
+    const standings = sortLeagueHomeTeams(leagueTeamsWithVacancies())
     return <section className="panel navigation-destination-panel"><div className="section-heading"><div><span className="eyebrow">LEAGUE TABLE</span><h2>Standings</h2></div><span className="data-pill">{managedLeague?.league.season ?? league?.season ?? new Date().getFullYear()} SEASON</span></div><div className="standings-table"><div className="standings-header"><span>TEAM</span><span>W-L-T</span><span>POINTS FOR</span><span>POINTS AGAINST</span></div>{standings.map((member, index) => <div className="standings-row" key={member.id}><span className="standings-team-name"><small>{index + 1}</small><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath ?? undefined} /><small>{member.displayName}</small></span><span>{member.wins}-{member.losses}-{member.ties}</span><span>{formatNumber(member.pointsFor)}</span><span>{formatNumber(member.pointsAgainst)}</span></div>)}</div></section>
   }
 
   function renderLeagueMembers() {
     if (!demoMode && !managedLeague) return activeLeagueId ? <LoadingState label="Loading league members…" /> : renderLeagueManager()
-    const members = leagueNavigationTeams()
-    return <section className="panel navigation-destination-panel"><div className="section-heading"><div><span className="eyebrow">LEAGUE DIRECTORY</span><h2>Members</h2></div><span className="data-pill">{members.length} TEAMS</span></div><div className="league-member-directory">{members.map((member) => <article className="league-member-directory-row" key={member.id}><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath ?? undefined} /><span><strong>{member.displayName}</strong><small>{member.id === (demoMode ? 'you' : managedLeague?.currentMemberId) ? 'Your team' : 'League manager'}</small></span><strong>{member.wins}-{member.losses}-{member.ties}</strong></article>)}</div></section>
+    const members = sortLeagueHomeTeams(leagueTeamsWithVacancies())
+    return <section className="panel navigation-destination-panel"><div className="section-heading"><div><span className="eyebrow">LEAGUE DIRECTORY</span><h2>Members</h2></div><span className="data-pill">{members.length} TEAMS</span></div><div className="league-member-directory">{members.map((member) => <article className={`league-member-directory-row${member.isVacant ? ' league-member-directory-row-vacant' : ''}`} key={member.id}><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath ?? undefined} /><span><strong>{member.displayName}</strong><small>{member.isVacant ? 'Open team' : member.id === (demoMode ? 'you' : managedLeague?.currentMemberId) ? 'Your team' : 'League manager'}</small></span><strong>{member.isVacant ? '—' : `${member.wins}-${member.losses}-${member.ties}`}</strong></article>)}</div></section>
   }
 
   function renderLeagueRosters() {
     if (!demoMode && !managedLeague) return activeLeagueId ? <LoadingState label="Loading league rosters…" /> : renderLeagueManager()
-    const members = leagueNavigationTeams()
-    return <div className="screen-stack"><section className="panel navigation-destination-panel"><div className="section-heading"><div><span className="eyebrow">ROSTER COMPARISON</span><h2>League rosters</h2></div><button type="button" className="text-action" onClick={() => setView('team')}>Manage my team <ArrowRight size={14} /></button></div>{members.map((member) => <section className="opponent-roster-block" key={member.id} style={teamColorStyle(member.primaryColor, member.secondaryColor)}><div className="opponent-heading"><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath ?? undefined} /><span>{member.displayName} · {member.roster.length} players</span></div>{member.roster.length ? member.roster.map((entry) => <RosterEntryCard key={entry.player.id} entry={entry} teamId={member.id} onOpen={openProfile} matchup={matchupForPlayer(entry.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} />) : <p className="empty-copy">No defenders drafted yet.</p>}</section>)}</section></div>
+    const members = sortLeagueHomeTeams(leagueTeamsWithVacancies())
+    return <div className="screen-stack"><section className="panel navigation-destination-panel"><div className="section-heading"><div><span className="eyebrow">ROSTER COMPARISON</span><h2>League rosters</h2></div><button type="button" className="text-action" onClick={() => setView('team')}>Manage my team <ArrowRight size={14} /></button></div>{members.map((member) => <section className={`opponent-roster-block${member.isVacant ? ' opponent-roster-block-vacant' : ''}`} key={member.id} style={teamColorStyle(member.primaryColor, member.secondaryColor)}><div className="opponent-heading"><TeamNameTag name={member.teamName} primaryColor={member.primaryColor} secondaryColor={member.secondaryColor} imagePath={member.teamImagePath ?? undefined} /><span>{member.isVacant ? 'Awaiting manager' : `${member.displayName} · ${member.roster.length} players`}</span></div>{member.isVacant ? <p className="empty-copy">Roster opens when a manager joins.</p> : member.roster.length ? member.roster.map((entry) => <RosterEntryCard key={entry.player.id} entry={entry} teamId={member.id} onOpen={openProfile} matchup={matchupForPlayer(entry.player)} matchupError={playerMatchupError} statsError={playerData?.statsError ?? null} />) : <p className="empty-copy">No defenders drafted yet.</p>}</section>)}</section></div>
   }
 
   function renderMessageBoard() {

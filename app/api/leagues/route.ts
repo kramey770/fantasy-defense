@@ -5,6 +5,7 @@ import { db, isLeagueDbConfigured } from '@/lib/db'
 import { leagueMembers, leagues } from '@/lib/db/schema'
 import { nextWednesday } from '@/lib/league/state'
 import { DEFAULT_LEAGUE_SCORING } from '@/lib/league/scoring'
+import { getDefaultLeagueTeamAppearance } from '@/lib/team-customization'
 
 export const dynamic = 'force-dynamic'
 
@@ -60,6 +61,7 @@ export async function POST(request: Request) {
   }
 
   try {
+    const appearance = getDefaultLeagueTeamAppearance(1)
     const result = await db.transaction(async (tx) => {
       const [league] = await tx.insert(leagues).values({
         name,
@@ -80,6 +82,8 @@ export async function POST(request: Request) {
         displayName: user.name,
         teamName,
         role: 'commissioner',
+        primaryColor: appearance.primaryColor,
+        secondaryColor: appearance.secondaryColor,
       }).returning()
       if (!member) throw new Error('Commissioner team could not be created.')
       return { league, member }
