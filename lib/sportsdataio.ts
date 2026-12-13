@@ -1,5 +1,5 @@
 import { getDefensivePositionGroup } from './league/matchups.ts'
-import type { DefensivePositionGroup, DefensiveStats, NflPlayer, WeeklyPlayerStats } from './league/types.ts'
+import type { DefensivePositionGroup, DefensiveStats, NflPlayer, PlayerGameStatLine, WeeklyPlayerStats } from './league/types.ts'
 
 export type SportsDataIORecord = Record<string, unknown>
 
@@ -51,6 +51,19 @@ export function sportsDataNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+export function getStatsWeekLimit(records: SportsDataIORecord[], scheduleMaxWeek: number) {
+  const latestCompletedWeek = records.flatMap((record) => {
+    const week = sportsDataNumber(record.Week)
+    const status = sportsDataText(record, 'Status')?.toLowerCase()
+    const completedByStatus = status === 'final' || status === 'completed' || status === 'complete' || status?.startsWith('f/')
+    const homeScore = sportsDataNumber(record.HomeScore)
+    const awayScore = sportsDataNumber(record.AwayScore)
+    const completedByScore = homeScore !== null && awayScore !== null
+    return week !== null && Number.isInteger(week) && (completedByStatus || completedByScore) ? [week] : []
+  }).reduce((latest, week) => Math.max(latest, week), 0)
+  return latestCompletedWeek || Math.min(scheduleMaxWeek, 1)
+}
+
 function stat(record: SportsDataIORecord, ...keys: string[]) {
   for (const key of keys) {
     const value = sportsDataNumber(record[key])
@@ -64,10 +77,28 @@ function played(record: SportsDataIORecord) {
   return value !== false && value !== 0 && value !== '0' && value !== 'false'
 }
 
+export function mapSportsDataIOPlayerGameStatLine(record: SportsDataIORecord, season: number): PlayerGameStatLine | null {
+  const playerId = sportsDataText(record, 'PlayerID')
+  const week = sportsDataNumber(record.Week)
+  const gameId = sportsDataText(record, 'GameKey', 'GameID', 'PlayerGameID')
+  if (!playerId || !gameId || week === null || !Number.isInteger(week)) return null
+  return {
+    playerId,
+    season,
+    week,
+    gameId,
+    gameDate: sportsDataText(record, 'GameDate', 'DateTime'),
+    opponent: sportsDataText(record, 'Opponent'),
+    played: played(record),
+    providerUpdatedAt: sportsDataText(record, 'Updated'),
+    stats: mapSportsDataIODefensiveStats(record),
+  }
+}
+
 export function emptyDefensiveStats(): DefensiveStats {
   return {
     games: 0, soloTackles: 0, assistedTackles: 0, tackles: 0, sacks: 0, sackYards: 0,
-    tacklesForLoss: 0, tacklesForLossYards: 0, quarterbackHits: 0, quarterbackHurries: 0,
+    tacklesForLoss: 0, tacklesForLossYards: 0, defensiveSnaps: 0, quarterbackHits: 0, quarterbackHurries: 0,
     quarterbackKnockdowns: 0, battedPasses: 0, interceptions: 0, interceptionYards: 0,
     interceptionReturnTouchdowns: 0, interceptionReturns: 0, passesDefended: 0, defensiveTargets: 0,
     defensiveCompletionsAllowed: 0, forcedFumbles: 0, fumblesRecovered: 0, fumbleRecoveryYards: 0,
@@ -89,6 +120,7 @@ export function mapSportsDataIODefensiveStats(record: SportsDataIORecord): Defen
     sackYards: stat(record, 'SackYards'),
     tacklesForLoss: stat(record, 'TacklesForLoss'),
     tacklesForLossYards: stat(record, 'TacklesForLossYards'),
+    defensiveSnaps: stat(record, 'DefensiveSnapsPlayed'),
     quarterbackHits: stat(record, 'QuarterbackHits', 'QBHits'),
     quarterbackHurries: stat(record, 'QuarterbackHurries', 'QBHurries'),
     quarterbackKnockdowns: stat(record, 'QuarterbackKnockdowns', 'QBKnockdowns'),

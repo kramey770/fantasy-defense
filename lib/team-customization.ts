@@ -40,10 +40,20 @@ export const TEAM_IMAGE_LIBRARY = [
   { name: 'Crimson', path: '/team-image-library/helmet-32-crimson.png' },
 ] as const
 
+export const TEAM_IMAGE_PICKER_LIBRARY = TEAM_IMAGE_LIBRARY.filter(({ name }) =>
+  !['Amber', 'Gold', 'Lemon', 'Chartreuse', 'Yellow Green', 'Lime'].includes(name),
+)
+
+export function getDefaultTeamImagePath(seed: string): (typeof TEAM_IMAGE_PICKER_LIBRARY)[number]['path'] {
+  let hash = 0
+  for (const character of seed) hash = (hash * 31 + character.charCodeAt(0)) | 0
+  return TEAM_IMAGE_PICKER_LIBRARY[Math.abs(hash) % TEAM_IMAGE_PICKER_LIBRARY.length].path
+}
+
 export const DEFAULT_TEAM_CUSTOMIZATION = {
   primaryColor: '#041e42',
-  secondaryColor: '#b7cbdc',
-  accentColor: '#0a2a53',
+  secondaryColor: '#869397',
+  accentColor: '#003594',
   tagline: null,
   teamImagePath: null,
   featuredPlayerIds: [] as (string | null)[],

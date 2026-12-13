@@ -42,6 +42,19 @@ export function getFormationSlots(formation: DefensiveFormation) {
   return FORMATION_SLOTS[formation].map((id) => ({ id, ...SLOT_DEFINITIONS[id] }))
 }
 
+const DISPLAY_SLOT_ORDER = ['DE', 'DT', 'NT', 'OLB', 'ILB', 'CB', 'FS', 'SS']
+
+export function getFormationSlotLabel(slotId: string) {
+  const label = slotId.replace(/\d+$/, '')
+  if (label === 'MLB') return 'ILB'
+  if (label === 'NICKEL') return 'CB'
+  return label
+}
+
+export function sortFormationSlotsForDisplay<T extends { id: string }>(slots: readonly T[]) {
+  return [...slots].sort((left, right) => DISPLAY_SLOT_ORDER.indexOf(getFormationSlotLabel(left.id)) - DISPLAY_SLOT_ORDER.indexOf(getFormationSlotLabel(right.id)))
+}
+
 export function getStarterSlots(formation: DefensiveFormation): string[] {
   return getFormationSlots(formation).map(({ id }) => id)
 }

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
-import { boolean, doublePrecision, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
-import type { LeagueState, NflPlayer } from '@/lib/league/types'
+import { boolean, date, doublePrecision, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import type { DefensiveStats, LeagueState, NflPlayer } from '@/lib/league/types'
 
 export const mockLeagueState = pgTable('famous_mock_league_state', {
   id: text('id').primaryKey(),
@@ -20,6 +20,34 @@ export const sleeperPlayerPhotoMappings = pgTable('sleeper_player_photo_mappings
   imageCheckedAt: timestamp('image_checked_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
+
+export const playerGameStats = pgTable('player_game_stats', {
+  sportsDataPlayerId: text('sportsdata_player_id').notNull(),
+  season: integer('season').notNull(),
+  seasonType: text('season_type').notNull().default('REG'),
+  gameId: text('game_id').notNull(),
+  week: integer('week').notNull(),
+  gameDate: date('game_date', { mode: 'string' }),
+  opponent: text('opponent'),
+  played: boolean('played').notNull().default(true),
+  providerUpdatedAt: text('provider_updated_at'),
+  stats: jsonb('stats').$type<DefensiveStats>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('player_game_stats_identity_uidx').on(table.sportsDataPlayerId, table.season, table.seasonType, table.gameId),
+  index('player_game_stats_player_season_week_idx').on(table.sportsDataPlayerId, table.season, table.week),
+])
+
+export const playerStatsWeekSyncs = pgTable('player_stats_week_syncs', {
+  season: integer('season').notNull(),
+  seasonType: text('season_type').notNull().default('REG'),
+  week: integer('week').notNull(),
+  recordCount: integer('record_count').notNull().default(0),
+  lineCount: integer('line_count').notNull().default(0),
+  syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('player_stats_week_sync_identity_uidx').on(table.season, table.seasonType, table.week),
+])
 
 export const leagues = pgTable('leagues', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -121,3 +149,11 @@ export const leagueMatchups = pgTable('league_matchups', {
 }, (table) => [
   uniqueIndex('league_matchups_week_pairing_uidx').on(table.leagueId, table.week, table.homeMemberId, table.awayMemberId),
 ])
+
+export const leagueChatMessages = pgTable('league_chat_messages', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  leagueId: uuid('league_id').notNull().references(() => leagues.id, { onDelete: 'cascade' }),
+  memberId: uuid('member_id').notNull().references(() => leagueMembers.id, { onDelete: 'cascade' }),
+  message: text('message').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+})

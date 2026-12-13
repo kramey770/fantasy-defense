@@ -25,7 +25,7 @@ export type WeeklyDefensivePerformance = {
 
 const POSITION_GROUPS: DefensivePositionGroup[] = ['DL', 'LB', 'DB']
 const STAT_KEYS: (keyof DefensiveStats)[] = [
-  'soloTackles', 'assistedTackles', 'sacks', 'sackYards', 'tacklesForLoss', 'tacklesForLossYards',
+  'soloTackles', 'assistedTackles', 'sacks', 'sackYards', 'tacklesForLoss', 'tacklesForLossYards', 'defensiveSnaps',
   'quarterbackHits', 'quarterbackHurries', 'quarterbackKnockdowns', 'battedPasses', 'interceptions',
   'interceptionYards', 'interceptionReturnTouchdowns', 'interceptionReturns', 'passesDefended',
   'defensiveTargets', 'defensiveCompletionsAllowed', 'forcedFumbles', 'fumblesRecovered',
@@ -167,7 +167,7 @@ export function buildNflMatchups(
 
 export function sumDefensiveStats(left: DefensiveStats, right: DefensiveStats): DefensiveStats {
   const result = { ...left }
-  for (const key of STAT_KEYS) result[key] += right[key]
+  for (const key of STAT_KEYS) result[key] = (left[key] ?? 0) + (right[key] ?? 0)
   result.games = left.games + right.games
   result.tackles = result.soloTackles + result.assistedTackles
   return result

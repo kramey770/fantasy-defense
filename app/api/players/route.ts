@@ -9,9 +9,11 @@ import {
   type WeeklyDefensivePerformance,
 } from '@/lib/league/matchups'
 import type { DefensivePositionGroup, DefensiveStats, NflPlayer, WeeklyPlayerStats } from '@/lib/league/types'
+import { syncPlayerStatsWeeks } from '@/lib/db/player-stats'
 import {
   emptyDefensiveStats,
   fetchSportsDataIO,
+  getStatsWeekLimit,
   mapSportsDataIOHeadshots,
   mapSportsDataIODefensiveStats,
   mapSportsDataIOPlayer,
@@ -34,6 +36,7 @@ import {
   type SleeperPlayerRecord,
 } from '@/lib/sleeper-player-images'
 import { isLeagueDbConfigured } from '@/lib/db'
+import { hasPostgresError } from '@/lib/db/errors'
 
 export const revalidate = 21600
 export const dynamic = 'force-dynamic'
@@ -113,6 +116,8 @@ function buildPlayerStats(records: SportsDataIORecord[]) {
     current.weeklyStats.set(week, {
       week,
       opponent: sportsDataText(record, 'Opponent'),
+      gameId: sportsDataText(record, 'GameKey', 'GameID', 'PlayerGameID'),
+      gameDate: sportsDataText(record, 'GameDate', 'DateTime'),
       stats: existingWeek ? sumDefensiveStats(existingWeek.stats, stats) : stats,
     })
     byPlayerId.set(playerId, current)
@@ -145,16 +150,6 @@ function mapSchedule(records: SportsDataIORecord[], season: number): NflSchedule
       awayScore: sportsDataNumber(record.AwayScore),
     }]
   })
-}
-
-function getStatsWeekLimit(records: SportsDataIORecord[], scheduleMaxWeek: number): number {
-  const latestScoredWeek = records.flatMap((record) => {
-    const week = sportsDataNumber(record.Week)
-    const homeScore = sportsDataNumber(record.HomeScore)
-    const awayScore = sportsDataNumber(record.AwayScore)
-    return week !== null && (homeScore !== null || awayScore !== null) ? [week] : []
-  }).reduce((latest, week) => Math.max(latest, week), 0)
-  return latestScoredWeek || Math.min(scheduleMaxWeek, 1)
 }
 
 export async function GET() {
@@ -217,6 +212,15 @@ export async function GET() {
         : null
     if (statsError) console.error('Failed to load SportsDataIO weekly NFL stats:', statsError)
     const statsData = statsResults.length ? buildPlayerStats(weeklyStats) : null
+    try {
+      await syncPlayerStatsWeeks(statsResults.flatMap((result, index) => result.status === 'fulfilled'
+        ? [{ season, week: index + 1, records: result.value }]
+        : []))
+    } catch (error) {
+      if (!hasPostgresError(error, '42P01', 'player_game_stats')) {
+        console.error('Failed to archive SportsDataIO weekly defensive stats.')
+      }
+    }
 
     const basePlayers: NflPlayer[] = playersResult.value.flatMap((record) => {
       const id = sportsDataText(record, 'PlayerID')

@@ -7,6 +7,7 @@ export type DefensiveStats = {
   sackYards: number
   tacklesForLoss: number
   tacklesForLossYards: number
+  defensiveSnaps: number
   quarterbackHits: number
   quarterbackHurries: number
   quarterbackKnockdowns: number
@@ -38,6 +39,20 @@ export type DefensiveFormation = '3-4' | '4-4' | '4-3' | 'nickel' | 'dime' | 'ta
 export type WeeklyPlayerStats = {
   week: number
   opponent: string | null
+  gameId?: string | null
+  gameDate?: string | null
+  stats: DefensiveStats
+}
+
+export type PlayerGameStatLine = {
+  playerId: string
+  season: number
+  week: number
+  gameId: string
+  gameDate: string | null
+  opponent: string | null
+  played: boolean
+  providerUpdatedAt: string | null
   stats: DefensiveStats
 }
 

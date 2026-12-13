@@ -7,7 +7,7 @@ import { leagueDraftPicks, leagueMatchups, leagueMemberCustomizations, leagueMem
 import { compatibleSlot, getStarterSlots } from '@/lib/league/state'
 import { buildRoundRobinPairings } from '@/lib/league/scheduling'
 import { AVAILABLE_PLAYER_STATS, DEFAULT_LEAGUE_SCORING, leagueScoringEnableKey } from '@/lib/league/scoring'
-import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, isTeamHexColor, isTeamImageLibraryPath, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
+import { areFeaturedPlayersAvailable, DEFAULT_TEAM_CUSTOMIZATION, getDefaultTeamImagePath, isTeamHexColor, isTeamImageLibraryPath, isValidFeaturedPlayerSelection, TEAM_TAGLINE_MAX_LENGTH, type TeamCustomization } from '@/lib/team-customization'
 import type { DefensiveFormation } from '@/lib/league/types'
 
 export const dynamic = 'force-dynamic'
@@ -107,19 +107,26 @@ export async function GET(_request: Request, { params }: RouteContext) {
       secondaryColor: currentMember?.secondaryColor ?? DEFAULT_TEAM_CUSTOMIZATION.secondaryColor,
     }
     let customizationWarning: string | null = null
+    let memberCustomizations: { memberId: string; teamImagePath: string | null }[] = []
     try {
       const [savedCustomization] = await db.select().from(leagueMemberCustomizations)
         .where(eq(leagueMemberCustomizations.memberId, membership.id)).limit(1)
+      memberCustomizations = await db.select({
+        memberId: leagueMemberCustomizations.memberId,
+        teamImagePath: leagueMemberCustomizations.teamImagePath,
+      }).from(leagueMemberCustomizations).where(inArray(leagueMemberCustomizations.memberId, members.map((member) => member.id)))
       customization = { ...customization, ...savedCustomization }
     } catch (error) {
       if (!hasPostgresError(error, '42P01', 'league_member_customizations')) throw error
       console.error('Team customization table is missing; apply migration 0006_team_customizations.sql.')
       customizationWarning = 'Team customization storage is unavailable. Apply database migration 0006_team_customizations.sql to enable team editing.'
     }
+    customization.teamImagePath ??= getDefaultTeamImagePath(membership.id)
     return NextResponse.json({
       league,
       members: members.map((member) => ({
         ...member,
+        teamImagePath: memberCustomizations.find((saved) => saved.memberId === member.id)?.teamImagePath ?? getDefaultTeamImagePath(member.id),
         roster: roster.filter((entry) => entry.memberId === member.id),
         picks: picks.filter((pick) => pick.memberId === member.id),
       })),
