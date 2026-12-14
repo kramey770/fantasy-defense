@@ -37,8 +37,7 @@ export default function AuthGate({
     try {
       const supabase = createClient()
       if (mode === 'forgot-password') {
-        const callbackUrl = new URL('/auth/callback', window.location.origin)
-        callbackUrl.searchParams.set('next', '/reset-password')
+        const callbackUrl = new URL('/auth/recovery-callback', window.location.origin)
         const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: callbackUrl.toString() })
         if (resetError) throw resetError
         setStatus('If an account exists for this email, a password reset link is on its way.')
