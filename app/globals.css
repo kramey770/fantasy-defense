@@ -1343,13 +1343,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (min-width: 901px) and (max-width: 1399px) {
   .top-navigation { gap: 8px; padding-right: 14px; padding-left: 14px; }
   .brand-lockup > span, .active-league-mark > .active-league-mark-logo,
-  .topbar-actions .header-profile > span:last-child, .topbar-actions > .sign-out-button,
+  .topbar-actions .header-profile > span:last-child,
   .theme-control label { display: none; }
   .brand-lockup img { width: 30px; height: 30px; }
   .active-league-mark { flex: 0 1 132px; }
   .primary-navigation { gap: 0; }
   .nav-button { padding-right: 4px; padding-left: 4px; font-size: 11px; }
   .topbar-actions { gap: 6px; }
+  .sign-out-button { min-height: 32px; padding: 0 7px; font-size: 11px; }
   .theme-control select { width: 72px; min-height: 32px; padding-right: 4px; padding-left: 4px; font-size: 11px; }
 }
 
@@ -1400,8 +1401,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .theme-control label { display: none; }
   .theme-control select { width: 58px; min-height: 32px; padding: 0 3px; font-size: 10px; }
   .header-profile { min-height: 34px; }
-  .header-profile > span:last-child, .topbar-actions > .sign-out-button { display: none; }
+  .header-profile > span:last-child { display: none; }
   .profile-avatar { width: 29px; height: 29px; }
+  .sign-out-button { min-height: 32px; padding: 0 6px; font-size: 11px; }
   .settings-button { min-height: 32px; padding: 0 7px; }
   .primary-navigation { order: 2; display: grid; flex: 1 0 100%; grid-template-columns: repeat(4,minmax(0,1fr)); min-height: 78px; padding-top: 3px; gap: 0 2px; }
   .nav-button { min-height: 37px; gap: 3px; padding: 2px; font-size: 10px; line-height: 12px; white-space: normal; }
